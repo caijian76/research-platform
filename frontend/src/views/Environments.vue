@@ -50,8 +50,15 @@
               </span>
             </el-option>
           </el-select>
-          <div v-if="selectedTemplate" class="small muted" style="margin-top: 4px">
-            {{ selectedTemplate.description }}（镜像 {{ selectedTemplate.image }}）
+          <div v-if="selectedTemplate" style="margin-top: 4px">
+            <el-tooltip v-if="selectedTemplate.description" placement="top" effect="light" :show-after="200">
+              <template #content>
+                <div style="max-width: 480px; max-height: 320px; overflow: auto; white-space: pre-line; line-height: 1.6; word-break: break-word;">{{ selectedTemplate.description }}</div>
+              </template>
+              <div class="small muted template-desc">{{ selectedTemplate.description }}</div>
+            </el-tooltip>
+            <div v-else class="small muted">暂无描述</div>
+            <div class="small muted" style="margin-top: 4px">（镜像 {{ selectedTemplate.image }}）</div>
           </div>
         </el-form-item>
         <el-form-item v-if="selectedTemplate" label="环境模式" required>
@@ -92,12 +99,39 @@
             通过环境变量 VNC_PW 注入，VNC 协议最多 8 位
           </div>
         </el-form-item>
+        <el-form-item label="Coder Server">
+          <el-switch v-model="form.coder_enabled" />
+          <div class="small muted" style="width: 100%; margin-top: 4px">
+            {{ form.coder_enabled ? '容器启动 codeserver，通过模板配置的端口访问' : '不启动 Coder Server' }}
+          </div>
+        </el-form-item>
+        <el-form-item v-if="form.coder_enabled" label="Coder 密码">
+          <el-input v-model="form.coder_password" type="password" show-password maxlength="8"
+            placeholder="留空自动生成 8 位随机密码" />
+          <div class="small muted" style="width: 100%; margin-top: 4px">
+            通过环境变量 CODESERVER_PW 注入，最多 8 位字母或数字
+          </div>
+        </el-form-item>
+        <el-form-item label="Jupyter">
+          <el-switch v-model="form.jupyter_enabled" />
+          <div class="small muted" style="width: 100%; margin-top: 4px">
+            {{ form.jupyter_enabled ? '容器启动 jupyter，通过模板配置的端口访问' : '不启动 Jupyter' }}
+          </div>
+        </el-form-item>
+        <el-form-item v-if="form.jupyter_enabled" label="Jupyter 密码">
+          <el-input v-model="form.jupyter_password" type="password" show-password maxlength="8"
+            placeholder="留空自动生成 8 位随机密码" />
+          <div class="small muted" style="width: 100%; margin-top: 4px">
+            通过环境变量 JUPYTER_PW 注入，最多 8 位字母或数字
+          </div>
+        </el-form-item>
         <el-form-item label="CPU" required>
-          <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="2" /><span class="unit">核</span>
+          <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" /><span class="unit">核</span>
+          <div v-if="cpuHint" class="small" style="width: 100%; margin-top: 4px; color: #e6a23c">{{ cpuHint }}</div>
         </el-form-item>
         <el-form-item label="内存" required>
           <div class="mem-line">
-            <el-input-number v-model="form.mem_gib" :min="0.25" :step="1" :precision="1" /><span class="unit">GiB</span>
+            <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" /><span class="unit">GiB</span>
             <div class="shm-block">
               <span class="shm-label">大shm</span>
               <el-tooltip content="写入SHM的内容，会占用内存，请合理分配大小，避免OOM" placement="top">
@@ -109,9 +143,11 @@
               </template>
             </div>
           </div>
+          <div v-if="memHint" class="small" style="width: 100%; margin-top: 4px; color: #e6a23c">{{ memHint }}</div>
         </el-form-item>
         <el-form-item v-if="form.rootpv" label="存储" required>
-          <el-input-number v-model="form.storage_gib" :min="1" :step="5" :precision="0" /><span class="unit">GiB</span>
+          <el-input-number v-model="form.storage_gib" :min="1" :step="1" :precision="0" /><span class="unit">GiB</span>
+          <div v-if="storageHint" class="small" style="width: 100%; margin-top: 4px; color: #e6a23c">{{ storageHint }}</div>
           <div class="small muted" style="width: 100%; margin-top: 4px">
             根目录 / 下的所有修改会持久化到独立 PVC，停止或重建后保留
           </div>
@@ -145,8 +181,11 @@ let timer = null
 
 const form = reactive({
   unit_id: null, template_id: null, name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
-  root_password: '', graphical: true, vnc_password: '', shm_enabled: false, shm_mi: 1024, rootpv: true
+  root_password: '', graphical: true, vnc_password: '',
+  coder_enabled: false, coder_password: '', jupyter_enabled: false, jupyter_password: '',
+  shm_enabled: false, shm_mi: 1024, rootpv: true
 })
+const SERVICE_PW_RE = /^[A-Za-z0-9]{1,8}$/
 
 // 主机名 = K8s Pod 名称，需符合 DNS-1123 label；后端最长 48（要给 -rootfs / -novnc 等后缀留余量）
 const formRef = ref(null)
@@ -204,6 +243,35 @@ const quotaBlocked = computed(() => {
   return ''
 })
 
+const freeStorageGi = computed(() => {
+  const q = selectedQuota.value
+  return q ? Math.max(0, q.storage - (q.used_storage || 0)) : null
+})
+const storageHint = computed(() => {
+  if (!form.rootpv || freeStorageGi.value === null) return ''
+  if (Number(form.storage_gib) > freeStorageGi.value) {
+    return `当前填写 ${form.storage_gib} GiB，超过可用存储 ${freeStorageGi.value} GiB，请调小容量或联系管理员提高配额`
+  }
+  return ''
+})
+
+const cpuHint = computed(() => {
+  const q = selectedQuota.value
+  if (!q) return ''
+  if (Math.round(Number(form.cpu_cores) * 1000) > q.cpu) {
+    return `当前填写 ${form.cpu_cores} 核，超过 CPU 配额 ${Number((q.cpu / 1000).toFixed(2))} 核，请调小或联系管理员提高配额`
+  }
+  return ''
+})
+const memHint = computed(() => {
+  const q = selectedQuota.value
+  if (!q) return ''
+  if (Math.round(Number(form.mem_gib) * 1024) > q.mem) {
+    return `当前填写 ${form.mem_gib} GiB，超过内存配额 ${Number((q.mem / 1024).toFixed(2))} GiB，请调小或联系管理员提高配额`
+  }
+  return ''
+})
+
 async function load() {
   loading.value = true
   try {
@@ -256,6 +324,10 @@ async function openCreate() {
   form.root_password = ''
   form.graphical = true
   form.vnc_password = ''
+  form.coder_enabled = false
+  form.coder_password = ''
+  form.jupyter_enabled = false
+  form.jupyter_password = ''
   form.shm_enabled = false
   form.shm_mi = 1024
   form.rootpv = true
@@ -278,15 +350,9 @@ function applyTemplateDefaults() {
   if (!t) return
   if (form.rootpv && !t.rootpv) form.rootpv = false
   if (!form.rootpv && !t.ephemeral) form.rootpv = true
-  const q = selectedQuota.value
-  const maxCPU = q ? q.cpu : t.cpu_milli
-  const maxMem = q ? q.mem : t.mem_mi
-  const freeStorage = q ? Math.max(0, q.storage - (q.used_storage || 0)) : (Number(t.storage_gi) || 1)
-  form.cpu_cores = Math.max(0.1, Math.min(Number(t.cpu_milli), maxCPU) / 1000)
-  form.mem_gib = Math.max(0.25, Math.min(Number(t.mem_mi), maxMem) / 1024)
-  form.storage_gib = form.rootpv
-    ? Math.max(1, Math.min(Number(t.storage_gi) || 1, freeStorage || 1))
-    : 0
+  form.cpu_cores = Math.max(0.1, Number(t.cpu_milli) / 1000)
+  form.mem_gib = Math.max(0.25, Number(t.mem_mi) / 1024)
+  form.storage_gib = form.rootpv ? (Number(t.storage_gi) || 10) : 0
 }
 
 async function create() {
@@ -307,6 +373,14 @@ async function create() {
   }
   if (form.graphical && form.vnc_password && (form.vnc_password.length < 6 || form.vnc_password.length > 8)) {
     ElMessage.warning('VNC 密码长度需为 6-8 位')
+    return
+  }
+  if (form.coder_enabled && form.coder_password && !SERVICE_PW_RE.test(form.coder_password)) {
+    ElMessage.warning('Coder 密码需为不超过 8 位的字母或数字')
+    return
+  }
+  if (form.jupyter_enabled && form.jupyter_password && !SERVICE_PW_RE.test(form.jupyter_password)) {
+    ElMessage.warning('Jupyter 密码需为不超过 8 位的字母或数字')
     return
   }
   const cpu = Math.round(Number(form.cpu_cores) * 1000)
@@ -362,6 +436,10 @@ async function create() {
       root_password: form.root_password || undefined,
       graphical: form.graphical,
       vnc_password: form.graphical ? form.vnc_password || undefined : undefined,
+      coder_enabled: !!form.coder_enabled,
+      coder_password: form.coder_enabled ? form.coder_password || undefined : undefined,
+      jupyter_enabled: !!form.jupyter_enabled,
+      jupyter_password: form.jupyter_enabled ? form.jupyter_password || undefined : undefined,
       shm_enabled: !!form.shm_enabled,
       shm_mi: shmMi,
       unit_id: form.unit_id,
@@ -401,4 +479,8 @@ onBeforeUnmount(() => timer && clearInterval(timer))
 .shm-block :deep(.el-input-number) { width: 120px; }
 .shm-label { font-size: 13px; color: #374151; }
 .shm-help { font-size: 14px; color: #6b7280; cursor: help; }
+.template-desc {
+  white-space: pre-line; line-height: 1.5; word-break: break-word; cursor: help;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
 </style>

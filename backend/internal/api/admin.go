@@ -324,7 +324,8 @@ func validateTemplate(t models.Template) string {
 	if t.RootPV && t.StorageGi <= 0 {
 		return "支持持久化的模板必须配置根文件系统容量"
 	}
-	if t.SSHPort <= 0 || t.SSHPort > 65535 || t.VNCPort <= 0 || t.VNCPort > 65535 {
+	if t.SSHPort <= 0 || t.SSHPort > 65535 || t.VNCPort <= 0 || t.VNCPort > 65535 ||
+		t.CoderPort <= 0 || t.CoderPort > 65535 || t.JupyterPort <= 0 || t.JupyterPort > 65535 {
 		return "端口必须在 1-65535 之间"
 	}
 	if !strings.Contains(t.Image, ":") && !strings.Contains(t.Image, "@") {

@@ -256,7 +256,7 @@ func (c *Client) DeleteUnitNamespace(ctx context.Context, namespace string) erro
 	return err
 }
 
-func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword string) *corev1.Pod {
+func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coderPassword, jupyterPassword string) *corev1.Pod {
 	if vncPassword == "" {
 		vncPassword = "changeme"
 	}
@@ -306,6 +306,16 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword string
 			corev1.EnvVar{Name: "VNC_GEOMETRY", Value: "1440x900"},
 		)
 		ports = append(ports, corev1.ContainerPort{Name: "novnc", ContainerPort: e.VNCPort, Protocol: corev1.ProtocolTCP})
+	}
+	if e.CoderEnabled && e.CoderPort > 0 {
+		services += ",codeserver"
+		envVars = append(envVars, corev1.EnvVar{Name: "CODESERVER_PW", Value: coderPassword})
+		ports = append(ports, corev1.ContainerPort{Name: "coder", ContainerPort: e.CoderPort, Protocol: corev1.ProtocolTCP})
+	}
+	if e.JupyterEnabled && e.JupyterPort > 0 {
+		services += ",jupyter"
+		envVars = append(envVars, corev1.EnvVar{Name: "JUPYTER_PW", Value: jupyterPassword})
+		ports = append(ports, corev1.ContainerPort{Name: "jupyter", ContainerPort: e.JupyterPort, Protocol: corev1.ProtocolTCP})
 	}
 	envVars = append(envVars,
 		corev1.EnvVar{Name: "SERVICES", Value: services},
@@ -470,7 +480,7 @@ func (c *Client) ensureHeadlessService(ctx context.Context, e *models.Environmen
 }
 
 // EnsureServicesAndPod brings a stopped environment back to running.
-func (c *Client) EnsureServicesAndPod(ctx context.Context, e *models.Environment, sshPassword, vncPassword string) error {
+func (c *Client) EnsureServicesAndPod(ctx context.Context, e *models.Environment, sshPassword, vncPassword, coderPassword, jupyterPassword string) error {
 	if err := c.ensureHeadlessService(ctx, e); err != nil {
 		return err
 	}
@@ -478,26 +488,45 @@ func (c *Client) EnsureServicesAndPod(ctx context.Context, e *models.Environment
 	if err != nil {
 		return err
 	}
-	var vncSvc *corev1.Service
+	var vncSvc, coderSvc, jupyterSvc *corev1.Service
 	if e.Graphical {
 		vncSvc, err = c.ensureService(ctx, e, "novnc", e.VNCPort, 6080)
 		if err != nil {
 			return err
 		}
 	}
-	var sshNP, vncNP int32
-	for _, p := range sshSvc.Spec.Ports {
-		sshNP = p.NodePort
-	}
-	if vncSvc != nil {
-		for _, p := range vncSvc.Spec.Ports {
-			vncNP = p.NodePort
+	if e.CoderEnabled && e.CoderPort > 0 {
+		coderSvc, err = c.ensureService(ctx, e, "coder", e.CoderPort, e.CoderPort)
+		if err != nil {
+			return err
 		}
+	} else if err := c.DeleteService(ctx, e.Namespace, e.PodName+"-coder"); err != nil {
+		return err
 	}
-	if e.NodePortSSH != sshNP || e.NodePortVNC != vncNP {
-		e.NodePortSSH, e.NodePortVNC = sshNP, vncNP
+	if e.JupyterEnabled && e.JupyterPort > 0 {
+		jupyterSvc, err = c.ensureService(ctx, e, "jupyter", e.JupyterPort, e.JupyterPort)
+		if err != nil {
+			return err
+		}
+	} else if err := c.DeleteService(ctx, e.Namespace, e.PodName+"-jupyter"); err != nil {
+		return err
 	}
-	pod := c.buildPod(e, sshPassword, vncPassword)
+	nodePort := func(svc *corev1.Service) int32 {
+		if svc == nil {
+			return 0
+		}
+		for _, p := range svc.Spec.Ports {
+			if p.NodePort > 0 {
+				return p.NodePort
+			}
+		}
+		return 0
+	}
+	e.NodePortSSH = nodePort(sshSvc)
+	e.NodePortVNC = nodePort(vncSvc)
+	e.NodePortCoder = nodePort(coderSvc)
+	e.NodePortJupyter = nodePort(jupyterSvc)
+	pod := c.buildPod(e, sshPassword, vncPassword, coderPassword, jupyterPassword)
 	_, err = c.cs.CoreV1().Pods(e.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return nil
@@ -552,10 +581,29 @@ func (c *Client) EnsurePortService(ctx context.Context, e *models.Environment, s
 
 func (c *Client) StopEnvironment(ctx context.Context, e *models.Environment) error {
 	err := c.cs.CoreV1().Pods(e.Namespace).Delete(ctx, e.PodName, metav1.DeleteOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
 	}
-	return err
+	// 等待 Pod 真正消失，否则紧接着的「编辑后启动」会复用还在终止的旧 Pod，
+	// 导致新的环境变量与端口配置不生效。
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, getErr := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{})
+		if apierrors.IsNotFound(getErr) {
+			return nil
+		}
+		if getErr != nil {
+			return getErr
+		}
+		if time.Now().After(deadline) {
+			return errors.New("等待环境停止超时")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
 }
 
 func (c *Client) ResizePVC(ctx context.Context, namespace, pvcName string, storageGi int64) error {
@@ -591,7 +639,7 @@ func (c *Client) DeleteService(ctx context.Context, namespace, name string) erro
 }
 
 // RestartEnvironment force-deletes the pod, waits for it to disappear and recreates it.
-func (c *Client) RestartEnvironment(ctx context.Context, e *models.Environment, sshPassword, vncPassword string) error {
+func (c *Client) RestartEnvironment(ctx context.Context, e *models.Environment, sshPassword, vncPassword, coderPassword, jupyterPassword string) error {
 	grace := int64(0)
 	err := c.cs.CoreV1().Pods(e.Namespace).Delete(ctx, e.PodName, metav1.DeleteOptions{GracePeriodSeconds: &grace})
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -617,7 +665,7 @@ func (c *Client) RestartEnvironment(ctx context.Context, e *models.Environment, 
 	}
 	// Give the RootPV single-writer lease a moment to be released.
 	time.Sleep(2 * time.Second)
-	return c.EnsureServicesAndPod(ctx, e, sshPassword, vncPassword)
+	return c.EnsureServicesAndPod(ctx, e, sshPassword, vncPassword, coderPassword, jupyterPassword)
 }
 
 func (c *Client) DeleteEnvironmentResources(ctx context.Context, e *models.Environment) error {
@@ -626,7 +674,7 @@ func (c *Client) DeleteEnvironmentResources(ctx context.Context, e *models.Envir
 		errs = append(errs, "pod: "+err.Error())
 	}
 	// e.PodName 是 headless Service（主机名解析），另外两个是 NodePort。
-	for _, name := range []string{e.PodName, e.PodName + "-ssh", e.PodName + "-novnc"} {
+	for _, name := range []string{e.PodName, e.PodName + "-ssh", e.PodName + "-novnc", e.PodName + "-coder", e.PodName + "-jupyter"} {
 		if err := c.cs.CoreV1().Services(e.Namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			errs = append(errs, "service "+name+": "+err.Error())
 		}
@@ -1006,18 +1054,26 @@ func (c *Client) PodState(ctx context.Context, e *models.Environment) (string, s
 // SyncNodeInfo refreshes environment status from the cluster.
 func (c *Client) SyncEnvironment(ctx context.Context, e *models.Environment) (string, string) {
 	status, msg := c.PodState(ctx, e)
-	if e.NodePortSSH == 0 || (e.Graphical && e.NodePortVNC == 0) {
-		if svc, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, e.PodName+"-ssh", metav1.GetOptions{}); err == nil {
-			for _, p := range svc.Spec.Ports {
-				e.NodePortSSH = p.NodePort
-			}
-		}
-		if e.Graphical {
-			if svc, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, e.PodName+"-novnc", metav1.GetOptions{}); err == nil {
+	if e.NodePortSSH == 0 || (e.Graphical && e.NodePortVNC == 0) ||
+		(e.CoderEnabled && e.NodePortCoder == 0) || (e.JupyterEnabled && e.NodePortJupyter == 0) {
+		refresh := func(name string, target *int32) {
+			if svc, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
 				for _, p := range svc.Spec.Ports {
-					e.NodePortVNC = p.NodePort
+					if p.NodePort > 0 {
+						*target = p.NodePort
+					}
 				}
 			}
+		}
+		refresh(e.PodName+"-ssh", &e.NodePortSSH)
+		if e.Graphical {
+			refresh(e.PodName+"-novnc", &e.NodePortVNC)
+		}
+		if e.CoderEnabled {
+			refresh(e.PodName+"-coder", &e.NodePortCoder)
+		}
+		if e.JupyterEnabled {
+			refresh(e.PodName+"-jupyter", &e.NodePortJupyter)
 		}
 	}
 	return status, msg

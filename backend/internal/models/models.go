@@ -69,52 +69,66 @@ type Template struct {
 	StorageGi   int64     `json:"storage_gi"`
 	SSHPort     int32     `json:"ssh_port"`
 	VNCPort     int32     `json:"vnc_port"`
+	CoderPort   int32     `json:"coder_port"`
+	JupyterPort int32     `json:"jupyter_port"`
 	Enabled     bool      `json:"enabled"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
 type Environment struct {
-	ID             int64         `json:"id"`
-	Name           string        `json:"name"`
-	UnitID         int64         `json:"unit_id"`
-	UserID         int64         `json:"user_id"`
-	TemplateID     int64         `json:"template_id"`
-	Namespace      string        `json:"namespace"`
-	PodName        string        `json:"pod_name"`
-	PVCName        string        `json:"pvc_name"`
-	SSHService     string        `json:"ssh_service"`
-	VNCService     string        `json:"vnc_service"`
-	Image          string        `json:"image"`
-	CPUMilli       int64         `json:"cpu_milli"`
-	MemMi          int64         `json:"mem_mi"`
-	StorageGi      int64         `json:"storage_gi"`
-	RootPV         bool          `json:"rootpv"`
-	Graphical      bool          `json:"graphical"`
-	ShmEnabled     bool          `json:"shm_enabled"`
-	ShmMi          int64         `json:"shm_mi"`
-	SSHPort        int32         `json:"ssh_port"`
-	VNCPort        int32         `json:"vnc_port"`
-	NodePortSSH    int32         `json:"node_port_ssh"`
-	NodePortVNC    int32         `json:"node_port_vnc"`
-	SSHUser        string        `json:"ssh_user"`
-	SSHPasswordEnc string        `json:"-"`
-	VNCPasswordEnc string        `json:"-"`
-	DesiredState   string        `json:"desired_state"`
-	Status         string        `json:"status"`
-	StatusMessage  string        `json:"status_message"`
-	CreatedAt      time.Time     `json:"created_at"`
-	UpdatedAt      time.Time     `json:"updated_at"`
-	UnitName       string        `json:"unit_name,omitempty"`
-	UnitSlug       string        `json:"unit_slug,omitempty"`
-	Username       string        `json:"username,omitempty"`
-	TemplateName   string        `json:"template_name,omitempty"`
-	Ports          []PortMapping `json:"ports,omitempty"`
+	ID                 int64         `json:"id"`
+	Name               string        `json:"name"`
+	UnitID             int64         `json:"unit_id"`
+	UserID             int64         `json:"user_id"`
+	TemplateID         int64         `json:"template_id"`
+	Namespace          string        `json:"namespace"`
+	PodName            string        `json:"pod_name"`
+	PVCName            string        `json:"pvc_name"`
+	SSHService         string        `json:"ssh_service"`
+	VNCService         string        `json:"vnc_service"`
+	CoderService       string        `json:"coder_service"`
+	JupyterService     string        `json:"jupyter_service"`
+	Image              string        `json:"image"`
+	CPUMilli           int64         `json:"cpu_milli"`
+	MemMi              int64         `json:"mem_mi"`
+	StorageGi          int64         `json:"storage_gi"`
+	RootPV             bool          `json:"rootpv"`
+	Graphical          bool          `json:"graphical"`
+	CoderEnabled       bool          `json:"coder_enabled"`
+	JupyterEnabled     bool          `json:"jupyter_enabled"`
+	ShmEnabled         bool          `json:"shm_enabled"`
+	ShmMi              int64         `json:"shm_mi"`
+	SSHPort            int32         `json:"ssh_port"`
+	VNCPort            int32         `json:"vnc_port"`
+	CoderPort          int32         `json:"coder_port"`
+	JupyterPort        int32         `json:"jupyter_port"`
+	NodePortSSH        int32         `json:"node_port_ssh"`
+	NodePortVNC        int32         `json:"node_port_vnc"`
+	NodePortCoder      int32         `json:"node_port_coder"`
+	NodePortJupyter    int32         `json:"node_port_jupyter"`
+	SSHUser            string        `json:"ssh_user"`
+	SSHPasswordEnc     string        `json:"-"`
+	VNCPasswordEnc     string        `json:"-"`
+	CoderPasswordEnc   string        `json:"-"`
+	JupyterPasswordEnc string        `json:"-"`
+	DesiredState       string        `json:"desired_state"`
+	Status             string        `json:"status"`
+	StatusMessage      string        `json:"status_message"`
+	CreatedAt          time.Time     `json:"created_at"`
+	UpdatedAt          time.Time     `json:"updated_at"`
+	UnitName           string        `json:"unit_name,omitempty"`
+	UnitSlug           string        `json:"unit_slug,omitempty"`
+	Username           string        `json:"username,omitempty"`
+	TemplateName       string        `json:"template_name,omitempty"`
+	Ports              []PortMapping `json:"ports,omitempty"`
 }
 
 type EnvironmentView struct {
 	Environment
-	SSHConnection *SSHConnection `json:"ssh,omitempty"`
-	VNCConnection *VNCConnection `json:"vnc,omitempty"`
+	SSHConnection     *SSHConnection     `json:"ssh,omitempty"`
+	VNCConnection     *VNCConnection     `json:"vnc,omitempty"`
+	CoderConnection   *ServiceConnection `json:"coder,omitempty"`
+	JupyterConnection *ServiceConnection `json:"jupyter,omitempty"`
 }
 
 // EnvPort is a user-defined container port exposed through a NodePort Service.
@@ -132,7 +146,7 @@ type EnvPort struct {
 // (SSH / VNC) are managed by the platform and cannot be deleted.
 type PortMapping struct {
 	ID            int64  `json:"id"`
-	Kind          string `json:"kind"` // ssh | vnc | custom
+	Kind          string `json:"kind"` // ssh | vnc | coder | jupyter | custom
 	Name          string `json:"name"`
 	ContainerPort int32  `json:"container_port"`
 	NodePort      int32  `json:"node_port"`
@@ -180,6 +194,13 @@ type SSHConnection struct {
 }
 
 type VNCConnection struct {
+	URL      string `json:"url"`
+	Host     string `json:"host"`
+	Port     int32  `json:"port"`
+	Password string `json:"password,omitempty"`
+}
+
+type ServiceConnection struct {
 	URL      string `json:"url"`
 	Host     string `json:"host"`
 	Port     int32  `json:"port"`

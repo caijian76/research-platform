@@ -21,7 +21,7 @@
         <div class="panel inner">
           <div class="conn-head">
             <h4><el-icon><Document /></el-icon> 文本界面 (SSH)</h4>
-            <el-tag size="small" type="info" effect="plain">命令行</el-tag>
+            <el-tag size="small" type="success" effect="plain">命令行</el-tag>
           </div>
           <p class="small muted">支持任意 SSH 客户端，也可在新标签页打开浏览器终端</p>
           <div class="conn-actions">
@@ -76,6 +76,64 @@
             </span>
           </div>
         </div>
+
+        <div v-if="env.coder_enabled" class="panel inner">
+          <div class="conn-head">
+            <h4><el-icon><Document /></el-icon> Coder Server</h4>
+            <el-tag size="small" type="success" effect="plain">代码环境</el-tag>
+          </div>
+          <p class="small muted">在浏览器打开 Coder Server，或复制下方带令牌的直连地址</p>
+          <div class="conn-actions">
+            <el-button type="primary" :disabled="env.status !== 'running' || !env.node_port_coder" @click="openService(env.coder?.url)">
+              <el-icon><TopRight /></el-icon>&nbsp;打开 Coder Server
+            </el-button>
+          </div>
+          <div class="code-box">
+            {{ env.coder?.url || '-' }}
+            <el-button class="copy" size="small" text title="复制完整地址" @click="copy(env.coder?.url)">
+              <el-icon><CopyDocument /></el-icon>
+            </el-button>
+          </div>
+          <div class="kv">
+            <span class="muted">主机</span><span class="mono">{{ env.coder?.host || env.ssh?.host }}</span>
+            <span class="muted">端口</span><span class="mono">{{ env.node_port_coder || '-' }}</span>
+            <span class="muted">密码</span>
+            <span>
+              <span class="mono">{{ showCoder ? env.coder?.password : '••••••••' }}</span>
+              <el-button link type="primary" size="small" @click="showCoder = !showCoder">{{ showCoder ? '隐藏' : '显示' }}</el-button>
+              <el-button link type="primary" size="small" @click="copy(env.coder?.password)">复制</el-button>
+            </span>
+          </div>
+        </div>
+
+        <div v-if="env.jupyter_enabled" class="panel inner">
+          <div class="conn-head">
+            <h4><el-icon><Document /></el-icon> Jupyter</h4>
+            <el-tag size="small" type="success" effect="plain">笔记本</el-tag>
+          </div>
+          <p class="small muted">在浏览器打开 Jupyter，或复制下方带 token 的直连地址</p>
+          <div class="conn-actions">
+            <el-button type="primary" :disabled="env.status !== 'running' || !env.node_port_jupyter" @click="openService(env.jupyter?.url)">
+              <el-icon><TopRight /></el-icon>&nbsp;打开 Jupyter
+            </el-button>
+          </div>
+          <div class="code-box">
+            {{ env.jupyter?.url || '-' }}
+            <el-button class="copy" size="small" text title="复制完整地址" @click="copy(env.jupyter?.url)">
+              <el-icon><CopyDocument /></el-icon>
+            </el-button>
+          </div>
+          <div class="kv">
+            <span class="muted">主机</span><span class="mono">{{ env.jupyter?.host || env.ssh?.host }}</span>
+            <span class="muted">端口</span><span class="mono">{{ env.node_port_jupyter || '-' }}</span>
+            <span class="muted">密码</span>
+            <span>
+              <span class="mono">{{ showJupyter ? env.jupyter?.password : '••••••••' }}</span>
+              <el-button link type="primary" size="small" @click="showJupyter = !showJupyter">{{ showJupyter ? '隐藏' : '显示' }}</el-button>
+              <el-button link type="primary" size="small" @click="copy(env.jupyter?.password)">复制</el-button>
+            </span>
+          </div>
+        </div>
       </div>
 
       <div class="meta">
@@ -101,6 +159,8 @@ const env = ref(null)
 const loading = ref(false)
 const showSsh = ref(false)
 const showVnc = ref(false)
+const showCoder = ref(false)
+const showJupyter = ref(false)
 
 const vncDisplayUrl = computed(() => {
   const url = env.value?.vnc?.url
@@ -130,6 +190,8 @@ watch(
     if (open) {
       showSsh.value = false
       showVnc.value = false
+      showCoder.value = false
+      showJupyter.value = false
       load()
     }
   }
@@ -148,6 +210,12 @@ function openVNC() {
   const url = env.value?.vnc?.url
   if (!url) return
   window.open(url, '_blank')
+  closeDialog()
+}
+
+function openService(url) {
+  if (!url) return
+  window.open(/^https?:\/\//.test(url) ? url : `http://${url}`, '_blank', 'noopener')
   closeDialog()
 }
 

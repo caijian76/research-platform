@@ -51,7 +51,7 @@
         </el-table-column>
         <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
-            <el-tooltip v-if="row.builtin" content="SSH / VNC 端口由平台管理，不能删除" placement="top">
+            <el-tooltip v-if="row.builtin" content="SSH / 图形桌面 / Coder / Jupyter 端口由平台管理，不能删除" placement="top">
               <span class="small muted">系统端口</span>
             </el-tooltip>
             <el-button v-else link type="danger" @click="remove(row)">删除</el-button>
@@ -60,7 +60,7 @@
       </el-table>
 
       <div class="small muted" style="margin-top: 10px">
-        自定义端口 {{ data.count || 0 }}/{{ data.max }} 个（SSH 与图形桌面端口不计入）。达到上限后请先删除已有自定义端口。
+        自定义端口 {{ data.count || 0 }}/{{ data.max }} 个（系统端口不计入）。达到上限后请先删除已有自定义端口。
       </div>
     </div>
 
@@ -106,8 +106,10 @@ const adding = ref(false)
 const form = reactive({ container_port: 8888, protocol: 'TCP' })
 
 function kindTag(kind) {
-  if (kind === 'ssh') return { label: 'SSH', type: 'info' }
+  if (kind === 'ssh') return { label: 'SSH', type: 'success' }
   if (kind === 'vnc') return { label: '图形桌面', type: 'success' }
+  if (kind === 'coder') return { label: 'Coder Server', type: 'success' }
+  if (kind === 'jupyter') return { label: 'Jupyter', type: 'success' }
   return { label: '自定义', type: 'primary' }
 }
 

@@ -18,8 +18,8 @@ func (s *Server) syncEnv(r *http.Request, e *models.Environment) {
 		_ = s.db.UpdateEnvStatus(r.Context(), e.ID, status, msg)
 		e.Status, e.StatusMessage = status, msg
 	}
-	if e.NodePortSSH != 0 || e.NodePortVNC != 0 {
-		_ = s.db.UpdateEnvNodePorts(r.Context(), e.ID, e.NodePortSSH, e.NodePortVNC)
+	if e.NodePortSSH != 0 || e.NodePortVNC != 0 || e.NodePortCoder != 0 || e.NodePortJupyter != 0 {
+		_ = s.db.UpdateEnvNodePorts(r.Context(), e.ID, e.NodePortSSH, e.NodePortVNC, e.NodePortCoder, e.NodePortJupyter)
 	}
 	e.Ports = s.buildPortMappings(r.Context(), e, s.kube.PublicHost(r.Context()))
 }
@@ -40,6 +40,18 @@ func (s *Server) buildPortMappings(ctx context.Context, e *models.Environment, h
 			Protocol: "TCP", Builtin: true, Address: portAddress(host, e.NodePortVNC),
 		})
 	}
+	if e.CoderEnabled && e.CoderPort > 0 {
+		items = append(items, models.PortMapping{
+			Kind: "coder", Name: "Coder Server", ContainerPort: e.CoderPort, NodePort: e.NodePortCoder,
+			Protocol: "TCP", Builtin: true, Address: portAddress(host, e.NodePortCoder),
+		})
+	}
+	if e.JupyterEnabled && e.JupyterPort > 0 {
+		items = append(items, models.PortMapping{
+			Kind: "jupyter", Name: "Jupyter", ContainerPort: e.JupyterPort, NodePort: e.NodePortJupyter,
+			Protocol: "TCP", Builtin: true, Address: portAddress(host, e.NodePortJupyter),
+		})
+	}
 	custom, err := s.db.ListEnvPorts(ctx, e.ID)
 	if err == nil {
 		for _, p := range custom {
@@ -57,6 +69,20 @@ func portAddress(host string, port int32) string {
 		return ""
 	}
 	return fmt.Sprintf("%s:%d", host, port)
+}
+
+// validServicePassword enforces the Coder Server / Jupyter token rules:
+// at most 8 characters, letters and digits only.
+func validServicePassword(pw string) bool {
+	if len(pw) == 0 || len(pw) > 8 {
+		return false
+	}
+	for _, r := range pw {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets bool) models.EnvironmentView {
@@ -80,6 +106,8 @@ func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets 
 			vnc.URL = fmt.Sprintf("http://%s:%d/vnc.html?resize=remote&autoconnect=true", host, e.NodePortVNC)
 		}
 	}
+	coder := &models.ServiceConnection{Host: host, Port: e.NodePortCoder}
+	jupyter := &models.ServiceConnection{Host: host, Port: e.NodePortJupyter}
 	if includeSecrets {
 		if pw, err := s.auth.Decrypt(e.SSHPasswordEnc); err == nil {
 			ssh.Password = pw
@@ -93,9 +121,31 @@ func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets 
 				}
 			}
 		}
+		if e.CoderEnabled {
+			if pw, err := s.auth.Decrypt(e.CoderPasswordEnc); err == nil {
+				coder.Password = pw
+				if e.NodePortCoder > 0 {
+					coder.URL = fmt.Sprintf("%s:%d/?tkn=%s", host, e.NodePortCoder, pw)
+				}
+			}
+		}
+		if e.JupyterEnabled {
+			if pw, err := s.auth.Decrypt(e.JupyterPasswordEnc); err == nil {
+				jupyter.Password = pw
+				if e.NodePortJupyter > 0 {
+					jupyter.URL = fmt.Sprintf("%s:%d/?token=%s", host, e.NodePortJupyter, pw)
+				}
+			}
+		}
 	}
 	view.SSHConnection = ssh
 	view.VNCConnection = vnc
+	if e.CoderEnabled {
+		view.CoderConnection = coder
+	}
+	if e.JupyterEnabled {
+		view.JupyterConnection = jupyter
+	}
 	return view
 }
 
@@ -134,18 +184,22 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var req struct {
-		UnitID       int64  `json:"unit_id"`
-		TemplateID   int64  `json:"template_id"`
-		Name         string `json:"name"`
-		CPUMilli     int64  `json:"cpu_milli"`
-		MemMi        int64  `json:"mem_mi"`
-		StorageGi    int64  `json:"storage_gi"`
-		RootPassword string `json:"root_password"`
-		VNCPassword  string `json:"vnc_password"`
-		Graphical    *bool  `json:"graphical"`
-		ShmEnabled   bool   `json:"shm_enabled"`
-		ShmMi        int64  `json:"shm_mi"`
-		RootPV       *bool  `json:"rootpv"`
+		UnitID          int64  `json:"unit_id"`
+		TemplateID      int64  `json:"template_id"`
+		Name            string `json:"name"`
+		CPUMilli        int64  `json:"cpu_milli"`
+		MemMi           int64  `json:"mem_mi"`
+		StorageGi       int64  `json:"storage_gi"`
+		RootPassword    string `json:"root_password"`
+		VNCPassword     string `json:"vnc_password"`
+		Graphical       *bool  `json:"graphical"`
+		CoderEnabled    bool   `json:"coder_enabled"`
+		JupyterEnabled  bool   `json:"jupyter_enabled"`
+		CoderPassword   string `json:"coder_password"`
+		JupyterPassword string `json:"jupyter_password"`
+		ShmEnabled      bool   `json:"shm_enabled"`
+		ShmMi           int64  `json:"shm_mi"`
+		RootPV          *bool  `json:"rootpv"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -337,36 +391,86 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		vncService = podName + "-novnc"
 		vncPort = tpl.VNCPort
 	}
+	coderPass, jupyterPass := "", ""
+	if req.CoderEnabled {
+		coderPass = strings.TrimSpace(req.CoderPassword)
+		if coderPass == "" {
+			coderPass = auth.RandomPassword(8)
+		} else if !validServicePassword(coderPass) {
+			writeError(w, http.StatusBadRequest, "Coder Server 密码需为不超过 8 位的字母或数字")
+			return
+		}
+	}
+	if req.JupyterEnabled {
+		jupyterPass = strings.TrimSpace(req.JupyterPassword)
+		if jupyterPass == "" {
+			jupyterPass = auth.RandomPassword(8)
+		} else if !validServicePassword(jupyterPass) {
+			writeError(w, http.StatusBadRequest, "Jupyter 密码需为不超过 8 位的字母或数字")
+			return
+		}
+	}
+	coderEnc, jupyterEnc := "", ""
+	if req.CoderEnabled {
+		coderEnc, _ = s.auth.Encrypt(coderPass)
+	}
+	if req.JupyterEnabled {
+		jupyterEnc, _ = s.auth.Encrypt(jupyterPass)
+	}
+	coderService, jupyterService := "", ""
+	coderPort, jupyterPort := int32(0), int32(0)
+	if req.CoderEnabled {
+		coderService = podName + "-coder"
+		coderPort = tpl.CoderPort
+		if coderPort <= 0 {
+			coderPort = 6063
+		}
+	}
+	if req.JupyterEnabled {
+		jupyterService = podName + "-jupyter"
+		jupyterPort = tpl.JupyterPort
+		if jupyterPort <= 0 {
+			jupyterPort = 8888
+		}
+	}
 
 	env := &models.Environment{
-		Name:           name,
-		UnitID:         unit.ID,
-		UserID:         u.ID,
-		TemplateID:     tpl.ID,
-		Namespace:      unit.Namespace,
-		PodName:        podName,
-		PVCName:        podName + "-rootfs",
-		SSHService:     podName + "-ssh",
-		VNCService:     vncService,
-		Image:          tpl.Image,
-		CPUMilli:       cpu,
-		MemMi:          mem,
-		StorageGi:      storage,
-		RootPV:         mode,
-		Graphical:      graphical,
-		ShmEnabled:     req.ShmEnabled,
-		ShmMi:          shmMi,
-		SSHPort:        tpl.SSHPort,
-		VNCPort:        vncPort,
-		SSHUser:        "root",
-		SSHPasswordEnc: sshEnc,
-		VNCPasswordEnc: vncEnc,
-		DesiredState:   "stopped",
-		Status:         "stopped",
-		StatusMessage:  "环境已创建，尚未启动",
-		Username:       u.Username,
-		UnitSlug:       unit.Slug,
-		UnitName:       unit.Name,
+		Name:               name,
+		UnitID:             unit.ID,
+		UserID:             u.ID,
+		TemplateID:         tpl.ID,
+		Namespace:          unit.Namespace,
+		PodName:            podName,
+		PVCName:            podName + "-rootfs",
+		SSHService:         podName + "-ssh",
+		VNCService:         vncService,
+		CoderService:       coderService,
+		JupyterService:     jupyterService,
+		Image:              tpl.Image,
+		CPUMilli:           cpu,
+		MemMi:              mem,
+		StorageGi:          storage,
+		RootPV:             mode,
+		Graphical:          graphical,
+		CoderEnabled:       req.CoderEnabled,
+		JupyterEnabled:     req.JupyterEnabled,
+		ShmEnabled:         req.ShmEnabled,
+		ShmMi:              shmMi,
+		SSHPort:            tpl.SSHPort,
+		VNCPort:            vncPort,
+		CoderPort:          coderPort,
+		JupyterPort:        jupyterPort,
+		SSHUser:            "root",
+		SSHPasswordEnc:     sshEnc,
+		VNCPasswordEnc:     vncEnc,
+		CoderPasswordEnc:   coderEnc,
+		JupyterPasswordEnc: jupyterEnc,
+		DesiredState:       "stopped",
+		Status:             "stopped",
+		StatusMessage:      "环境已创建，尚未启动",
+		Username:           u.Username,
+		UnitSlug:           unit.Slug,
+		UnitName:           unit.Name,
 	}
 	env, err = s.db.CreateEnvironment(r.Context(), env)
 	if err != nil {
@@ -382,7 +486,7 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 	}
 	if sshPort != 0 || vncPort != 0 {
 		env.NodePortSSH, env.NodePortVNC = sshPort, vncPort
-		_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, sshPort, vncPort)
+		_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, sshPort, vncPort, env.NodePortCoder, env.NodePortJupyter)
 	}
 	s.db.Audit(r.Context(), u.ID, u.Username, "create_environment", env.Name, env.Namespace+"/"+env.PodName)
 	writeJSON(w, http.StatusCreated, s.envView(r, env, true))
@@ -426,16 +530,20 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var req struct {
-		Name         string `json:"name"`
-		CPUMilli     int64  `json:"cpu_milli"`
-		MemMi        int64  `json:"mem_mi"`
-		StorageGi    int64  `json:"storage_gi"`
-		RootPassword string `json:"root_password"`
-		VNCPassword  string `json:"vnc_password"`
-		Graphical    *bool  `json:"graphical"`
-		ShmEnabled   *bool  `json:"shm_enabled"`
-		ShmMi        int64  `json:"shm_mi"`
-		RootPV       *bool  `json:"rootpv"`
+		Name            string `json:"name"`
+		CPUMilli        int64  `json:"cpu_milli"`
+		MemMi           int64  `json:"mem_mi"`
+		StorageGi       int64  `json:"storage_gi"`
+		RootPassword    string `json:"root_password"`
+		VNCPassword     string `json:"vnc_password"`
+		Graphical       *bool  `json:"graphical"`
+		CoderEnabled    *bool  `json:"coder_enabled"`
+		JupyterEnabled  *bool  `json:"jupyter_enabled"`
+		CoderPassword   string `json:"coder_password"`
+		JupyterPassword string `json:"jupyter_password"`
+		ShmEnabled      *bool  `json:"shm_enabled"`
+		ShmMi           int64  `json:"shm_mi"`
+		RootPV          *bool  `json:"rootpv"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -593,6 +701,90 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 		vncService, vncPort = "", 0
 	}
 
+	coderEnabled, jupyterEnabled := env.CoderEnabled, env.JupyterEnabled
+	if req.CoderEnabled != nil {
+		coderEnabled = *req.CoderEnabled
+	}
+	if req.JupyterEnabled != nil {
+		jupyterEnabled = *req.JupyterEnabled
+	}
+	coderEnc, jupyterEnc := env.CoderPasswordEnc, env.JupyterPasswordEnc
+	if coderEnabled {
+		if pw := strings.TrimSpace(req.CoderPassword); pw != "" {
+			if !validServicePassword(pw) {
+				writeError(w, http.StatusBadRequest, "Coder Server 密码需为不超过 8 位的字母或数字")
+				return
+			}
+			coderEnc, err = s.auth.Encrypt(pw)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "生成凭证失败")
+				return
+			}
+		} else if coderEnc == "" {
+			coderEnc, _ = s.auth.Encrypt(auth.RandomPassword(8))
+		}
+	}
+	if jupyterEnabled {
+		if pw := strings.TrimSpace(req.JupyterPassword); pw != "" {
+			if !validServicePassword(pw) {
+				writeError(w, http.StatusBadRequest, "Jupyter 密码需为不超过 8 位的字母或数字")
+				return
+			}
+			jupyterEnc, err = s.auth.Encrypt(pw)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "生成凭证失败")
+				return
+			}
+		} else if jupyterEnc == "" {
+			jupyterEnc, _ = s.auth.Encrypt(auth.RandomPassword(8))
+		}
+	}
+	coderService, coderPort := env.CoderService, env.CoderPort
+	jupyterService, jupyterPort := env.JupyterService, env.JupyterPort
+	coderNodePort, jupyterNodePort := env.NodePortCoder, env.NodePortJupyter
+	templatePorts := func() (int32, int32) {
+		tpl, tplErr := s.db.GetTemplate(r.Context(), env.TemplateID)
+		if tplErr != nil {
+			return 6063, 8888
+		}
+		a, b := tpl.CoderPort, tpl.JupyterPort
+		if a <= 0 {
+			a = 6063
+		}
+		if b <= 0 {
+			b = 8888
+		}
+		return a, b
+	}
+	if coderEnabled {
+		if coderService == "" {
+			coderService = env.PodName + "-coder"
+		}
+		if coderPort <= 0 {
+			coderPort, _ = templatePorts()
+		}
+	} else {
+		if err := s.kube.DeleteService(r.Context(), env.Namespace, env.PodName+"-coder"); err != nil {
+			writeError(w, http.StatusInternalServerError, "关闭 Coder Server 失败: "+err.Error())
+			return
+		}
+		coderService, coderPort, coderNodePort = "", 0, 0
+	}
+	if jupyterEnabled {
+		if jupyterService == "" {
+			jupyterService = env.PodName + "-jupyter"
+		}
+		if jupyterPort <= 0 {
+			_, jupyterPort = templatePorts()
+		}
+	} else {
+		if err := s.kube.DeleteService(r.Context(), env.Namespace, env.PodName+"-jupyter"); err != nil {
+			writeError(w, http.StatusInternalServerError, "关闭 Jupyter 失败: "+err.Error())
+			return
+		}
+		jupyterService, jupyterPort, jupyterNodePort = "", 0, 0
+	}
+
 	if env.RootPV && storage > env.StorageGi {
 		if err := s.kube.ResizePVC(r.Context(), env.Namespace, env.PVCName, storage); err != nil {
 			writeError(w, http.StatusInternalServerError, "存储扩容失败: "+err.Error())
@@ -600,21 +792,33 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	message := "环境配置已更新，启动后生效"
-	if err := s.db.UpdateEnvironmentConfig(r.Context(), env.ID, name, req.CPUMilli, req.MemMi, storage, graphical, shmEnabled, shmMi, vncService, vncPort, sshEnc, vncEnc, message); err != nil {
+	if err := s.db.UpdateEnvironmentConfig(r.Context(), env.ID, name, req.CPUMilli, req.MemMi, storage, graphical, coderEnabled, jupyterEnabled, shmEnabled, shmMi,
+		vncService, vncPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, env.NodePortSSH, vncPort, coderNodePort, jupyterNodePort)
 	env.Name = name
 	env.CPUMilli = req.CPUMilli
 	env.MemMi = req.MemMi
 	env.StorageGi = storage
 	env.Graphical = graphical
+	env.CoderEnabled = coderEnabled
+	env.JupyterEnabled = jupyterEnabled
 	env.ShmEnabled = shmEnabled
 	env.ShmMi = shmMi
 	env.VNCService = vncService
 	env.NodePortVNC = vncPort
+	env.CoderService = coderService
+	env.JupyterService = jupyterService
+	env.CoderPort = coderPort
+	env.JupyterPort = jupyterPort
+	env.NodePortCoder = coderNodePort
+	env.NodePortJupyter = jupyterNodePort
 	env.SSHPasswordEnc = sshEnc
 	env.VNCPasswordEnc = vncEnc
+	env.CoderPasswordEnc = coderEnc
+	env.JupyterPasswordEnc = jupyterEnc
 	env.StatusMessage = message
 	s.db.Audit(r.Context(), u.ID, u.Username, "update_environment", env.Name, env.Namespace+"/"+env.PodName)
 	writeJSON(w, http.StatusOK, s.envView(r, env, true))
@@ -678,12 +882,14 @@ func (s *Server) handleStartEnvironment(w http.ResponseWriter, r *http.Request, 
 		vncPass, _ = s.auth.Decrypt(env.VNCPasswordEnc)
 		vncPass = effectiveVNCPassword(vncPass)
 	}
-	if err := s.kube.EnsureServicesAndPod(r.Context(), env, sshPass, vncPass); err != nil {
+	coderPass, _ := s.auth.Decrypt(env.CoderPasswordEnc)
+	jupyterPass, _ := s.auth.Decrypt(env.JupyterPasswordEnc)
+	if err := s.kube.EnsureServicesAndPod(r.Context(), env, sshPass, vncPass, coderPass, jupyterPass); err != nil {
 		writeError(w, http.StatusInternalServerError, "启动环境失败: "+err.Error())
 		return
 	}
 	_ = s.db.UpdateEnvDesired(r.Context(), env.ID, "running")
-	_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, env.NodePortSSH, env.NodePortVNC)
+	_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, env.NodePortSSH, env.NodePortVNC, env.NodePortCoder, env.NodePortJupyter)
 	_ = s.db.UpdateEnvStatus(r.Context(), env.ID, "starting", "环境启动中")
 	s.db.Audit(r.Context(), u.ID, u.Username, "start_environment", env.Name, env.Namespace+"/"+env.PodName)
 	status, msg := s.kube.PodState(r.Context(), env)
@@ -707,15 +913,17 @@ func (s *Server) handleRestartEnvironment(w http.ResponseWriter, r *http.Request
 		vncPass, _ = s.auth.Decrypt(env.VNCPasswordEnc)
 		vncPass = effectiveVNCPassword(vncPass)
 	}
+	coderPass, _ := s.auth.Decrypt(env.CoderPasswordEnc)
+	jupyterPass, _ := s.auth.Decrypt(env.JupyterPasswordEnc)
 	ctx, cancel := ctxWithTimeout(r, 40*time.Second)
 	defer cancel()
-	if err := s.kube.RestartEnvironment(ctx, env, sshPass, vncPass); err != nil {
+	if err := s.kube.RestartEnvironment(ctx, env, sshPass, vncPass, coderPass, jupyterPass); err != nil {
 		_ = s.db.UpdateEnvStatus(r.Context(), env.ID, "error", "重启失败: "+err.Error())
 		writeError(w, http.StatusInternalServerError, "重启环境失败: "+err.Error())
 		return
 	}
 	_ = s.db.UpdateEnvDesired(r.Context(), env.ID, "running")
-	_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, env.NodePortSSH, env.NodePortVNC)
+	_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, env.NodePortSSH, env.NodePortVNC, env.NodePortCoder, env.NodePortJupyter)
 	status, msg := s.kube.PodState(r.Context(), env)
 	_ = s.db.UpdateEnvStatus(r.Context(), env.ID, status, msg)
 	env.Status, env.StatusMessage = status, msg

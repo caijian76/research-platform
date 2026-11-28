@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS templates (
 	storage_gi BIGINT NOT NULL,
 	ssh_port INT NOT NULL DEFAULT 22,
 	vnc_port INT NOT NULL DEFAULT 6080,
+	coder_port INT NOT NULL DEFAULT 6063,
+	jupyter_port INT NOT NULL DEFAULT 8888,
 	enabled BOOLEAN NOT NULL DEFAULT TRUE,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -105,21 +107,31 @@ CREATE TABLE IF NOT EXISTS environments (
 	pvc_name TEXT NOT NULL DEFAULT '',
 	ssh_service TEXT NOT NULL DEFAULT '',
 	vnc_service TEXT NOT NULL DEFAULT '',
+	coder_service TEXT NOT NULL DEFAULT '',
+	jupyter_service TEXT NOT NULL DEFAULT '',
 	image TEXT NOT NULL DEFAULT '',
 	cpu_milli BIGINT NOT NULL,
 	mem_mi BIGINT NOT NULL,
 	storage_gi BIGINT NOT NULL DEFAULT 0,
 	rootpv BOOLEAN NOT NULL DEFAULT TRUE,
 	graphical BOOLEAN NOT NULL DEFAULT TRUE,
+	coder_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+	jupyter_enabled BOOLEAN NOT NULL DEFAULT FALSE,
 	shm_enabled BOOLEAN NOT NULL DEFAULT FALSE,
 	shm_mi BIGINT NOT NULL DEFAULT 0,
 	ssh_port INT NOT NULL DEFAULT 22,
 	vnc_port INT NOT NULL DEFAULT 6080,
+	coder_port INT NOT NULL DEFAULT 0,
+	jupyter_port INT NOT NULL DEFAULT 0,
 	node_port_ssh INT NOT NULL DEFAULT 0,
 	node_port_vnc INT NOT NULL DEFAULT 0,
+	node_port_coder INT NOT NULL DEFAULT 0,
+	node_port_jupyter INT NOT NULL DEFAULT 0,
 	ssh_user TEXT NOT NULL DEFAULT 'root',
 	ssh_password_enc TEXT NOT NULL DEFAULT '',
 	vnc_password_enc TEXT NOT NULL DEFAULT '',
+	coder_password_enc TEXT NOT NULL DEFAULT '',
+	jupyter_password_enc TEXT NOT NULL DEFAULT '',
 	desired_state TEXT NOT NULL DEFAULT 'running',
 	status TEXT NOT NULL DEFAULT 'creating',
 	status_message TEXT NOT NULL DEFAULT '',
@@ -176,22 +188,31 @@ func (d *DB) Migrate(ctx context.Context) error {
 	if _, err := d.pool.Exec(ctx, schema); err != nil {
 		return err
 	}
-	if _, err := d.pool.Exec(ctx, `ALTER TABLE templates ADD COLUMN IF NOT EXISTS ephemeral BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
-		return err
+	migrations := []string{
+		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS ephemeral BOOLEAN NOT NULL DEFAULT FALSE`,
+		`UPDATE templates SET ephemeral=TRUE WHERE rootpv=FALSE`,
+		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS coder_port INT NOT NULL DEFAULT 6063`,
+		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS jupyter_port INT NOT NULL DEFAULT 8888`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS graphical BOOLEAN NOT NULL DEFAULT TRUE`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shm_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shm_mi BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS coder_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS jupyter_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS coder_service TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS jupyter_service TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS coder_port INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS jupyter_port INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS node_port_coder INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS node_port_jupyter INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS coder_password_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS jupyter_password_enc TEXT NOT NULL DEFAULT ''`,
 	}
-	if _, err := d.pool.Exec(ctx, `UPDATE templates SET ephemeral=TRUE WHERE rootpv=FALSE`); err != nil {
-		return err
+	for _, q := range migrations {
+		if _, err := d.pool.Exec(ctx, q); err != nil {
+			return err
+		}
 	}
-	_, err := d.pool.Exec(ctx, `ALTER TABLE environments ADD COLUMN IF NOT EXISTS graphical BOOLEAN NOT NULL DEFAULT TRUE`)
-	if err != nil {
-		return err
-	}
-	_, err = d.pool.Exec(ctx, `ALTER TABLE environments ADD COLUMN IF NOT EXISTS shm_enabled BOOLEAN NOT NULL DEFAULT FALSE`)
-	if err != nil {
-		return err
-	}
-	_, err = d.pool.Exec(ctx, `ALTER TABLE environments ADD COLUMN IF NOT EXISTS shm_mi BIGINT NOT NULL DEFAULT 0`)
-	return err
+	return nil
 }
 
 func (d *DB) Seed(ctx context.Context, adminUser, adminPass, templateImage string) error {
@@ -215,16 +236,16 @@ func (d *DB) Seed(ctx context.Context, adminUser, adminPass, templateImage strin
 	}
 	if count == 0 && templateImage != "" {
 		if _, err := d.pool.Exec(ctx, `INSERT INTO templates
-			(name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, enabled)
-			VALUES ($1,$2,$3,TRUE,TRUE,2000,4096,10,22,6901,TRUE)`,
+			(name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
+			VALUES ($1,$2,$3,TRUE,TRUE,2000,4096,10,22,6901,6063,8888,TRUE)`,
 			"Ubuntu 24 一体化科研桌面 (RootPV)",
 			"支持持久化或临时模式的 Ubuntu 24 桌面环境，内置 sshd、VNC 与 websockify(6901)。",
 			templateImage); err != nil {
 			return err
 		}
 		if _, err := d.pool.Exec(ctx, `INSERT INTO templates
-			(name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, enabled)
-			VALUES ($1,$2,$3,FALSE,TRUE,1000,2048,0,22,6901,TRUE)`,
+			(name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
+			VALUES ($1,$2,$3,FALSE,TRUE,1000,2048,0,22,6901,6063,8888,TRUE)`,
 			"Ubuntu 24 临时环境",
 			"非持久化 Ubuntu 24 桌面环境，适合临时计算任务。",
 			templateImage); err != nil {
@@ -558,11 +579,11 @@ func (d *DB) ListUserMemberships(ctx context.Context, userID int64) ([]models.Me
 
 // ---------- templates ----------
 
-const tplCols = `id,name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,enabled,created_at`
+const tplCols = `id,name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,enabled,created_at`
 
 func scanTemplate(row pgx.Row) (*models.Template, error) {
 	var t models.Template
-	err := row.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.Enabled, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Enabled, &t.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -586,7 +607,7 @@ func (d *DB) ListTemplates(ctx context.Context, includeDisabled bool) ([]models.
 	out := []models.Template{}
 	for rows.Next() {
 		var t models.Template
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.Enabled, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Enabled, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -599,14 +620,14 @@ func (d *DB) GetTemplate(ctx context.Context, id int64) (*models.Template, error
 }
 
 func (d *DB) CreateTemplate(ctx context.Context, t models.Template) (*models.Template, error) {
-	return scanTemplate(d.pool.QueryRow(ctx, `INSERT INTO templates (name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING `+tplCols,
-		t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.Enabled))
+	return scanTemplate(d.pool.QueryRow(ctx, `INSERT INTO templates (name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,enabled)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING `+tplCols,
+		t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Enabled))
 }
 
 func (d *DB) UpdateTemplate(ctx context.Context, t models.Template) error {
-	_, err := d.pool.Exec(ctx, `UPDATE templates SET name=$2,description=$3,image=$4,rootpv=$5,ephemeral=$6,cpu_milli=$7,mem_mi=$8,storage_gi=$9,ssh_port=$10,vnc_port=$11,enabled=$12 WHERE id=$1`,
-		t.ID, t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.Enabled)
+	_, err := d.pool.Exec(ctx, `UPDATE templates SET name=$2,description=$3,image=$4,rootpv=$5,ephemeral=$6,cpu_milli=$7,mem_mi=$8,storage_gi=$9,ssh_port=$10,vnc_port=$11,coder_port=$12,jupyter_port=$13,enabled=$14 WHERE id=$1`,
+		t.ID, t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Enabled)
 	return err
 }
 
@@ -617,15 +638,15 @@ func (d *DB) DeleteTemplate(ctx context.Context, id int64) error {
 
 // ---------- environments ----------
 
-const envCols = `id,name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,image,
-	cpu_milli,mem_mi,storage_gi,rootpv,graphical,shm_enabled,shm_mi,ssh_port,vnc_port,node_port_ssh,node_port_vnc,ssh_user,
-	ssh_password_enc,vnc_password_enc,desired_state,status,status_message,created_at,updated_at`
+const envCols = `id,name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,coder_service,jupyter_service,image,
+	cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,node_port_ssh,node_port_vnc,node_port_coder,node_port_jupyter,ssh_user,
+	ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,created_at,updated_at`
 
 func scanEnv(row pgx.Row) (*models.Environment, error) {
 	var e models.Environment
-	err := row.Scan(&e.ID, &e.Name, &e.UnitID, &e.UserID, &e.TemplateID, &e.Namespace, &e.PodName, &e.PVCName, &e.SSHService, &e.VNCService, &e.Image,
-		&e.CPUMilli, &e.MemMi, &e.StorageGi, &e.RootPV, &e.Graphical, &e.ShmEnabled, &e.ShmMi, &e.SSHPort, &e.VNCPort, &e.NodePortSSH, &e.NodePortVNC, &e.SSHUser,
-		&e.SSHPasswordEnc, &e.VNCPasswordEnc, &e.DesiredState, &e.Status, &e.StatusMessage, &e.CreatedAt, &e.UpdatedAt)
+	err := row.Scan(&e.ID, &e.Name, &e.UnitID, &e.UserID, &e.TemplateID, &e.Namespace, &e.PodName, &e.PVCName, &e.SSHService, &e.VNCService, &e.CoderService, &e.JupyterService, &e.Image,
+		&e.CPUMilli, &e.MemMi, &e.StorageGi, &e.RootPV, &e.Graphical, &e.CoderEnabled, &e.JupyterEnabled, &e.ShmEnabled, &e.ShmMi, &e.SSHPort, &e.VNCPort, &e.CoderPort, &e.JupyterPort, &e.NodePortSSH, &e.NodePortVNC, &e.NodePortCoder, &e.NodePortJupyter, &e.SSHUser,
+		&e.SSHPasswordEnc, &e.VNCPasswordEnc, &e.CoderPasswordEnc, &e.JupyterPasswordEnc, &e.DesiredState, &e.Status, &e.StatusMessage, &e.CreatedAt, &e.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -637,13 +658,13 @@ func scanEnv(row pgx.Row) (*models.Environment, error) {
 
 func (d *DB) CreateEnvironment(ctx context.Context, e *models.Environment) (*models.Environment, error) {
 	return scanEnv(d.pool.QueryRow(ctx, `INSERT INTO environments
-		(name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,image,
-		cpu_milli,mem_mi,storage_gi,rootpv,graphical,shm_enabled,shm_mi,ssh_port,vnc_port,ssh_user,ssh_password_enc,vnc_password_enc,desired_state,status,status_message)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+		(name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,coder_service,jupyter_service,image,
+		cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,ssh_user,ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)
 		RETURNING `+envCols,
-		e.Name, e.UnitID, e.UserID, e.TemplateID, e.Namespace, e.PodName, e.PVCName, e.SSHService, e.VNCService, e.Image,
-		e.CPUMilli, e.MemMi, e.StorageGi, e.RootPV, e.Graphical, e.ShmEnabled, e.ShmMi, e.SSHPort, e.VNCPort, e.SSHUser, e.SSHPasswordEnc, e.VNCPasswordEnc,
-		e.DesiredState, e.Status, e.StatusMessage))
+		e.Name, e.UnitID, e.UserID, e.TemplateID, e.Namespace, e.PodName, e.PVCName, e.SSHService, e.VNCService, e.CoderService, e.JupyterService, e.Image,
+		e.CPUMilli, e.MemMi, e.StorageGi, e.RootPV, e.Graphical, e.CoderEnabled, e.JupyterEnabled, e.ShmEnabled, e.ShmMi, e.SSHPort, e.VNCPort, e.CoderPort, e.JupyterPort,
+		e.SSHUser, e.SSHPasswordEnc, e.VNCPasswordEnc, e.CoderPasswordEnc, e.JupyterPasswordEnc, e.DesiredState, e.Status, e.StatusMessage))
 }
 
 func (d *DB) GetEnvironment(ctx context.Context, id int64) (*models.Environment, error) {
@@ -715,8 +736,9 @@ func (d *DB) UpdateEnvStatus(ctx context.Context, id int64, status, message stri
 	return err
 }
 
-func (d *DB) UpdateEnvNodePorts(ctx context.Context, id int64, sshPort, vncPort int32) error {
-	_, err := d.pool.Exec(ctx, `UPDATE environments SET node_port_ssh=$2,node_port_vnc=$3,updated_at=now() WHERE id=$1`, id, sshPort, vncPort)
+func (d *DB) UpdateEnvNodePorts(ctx context.Context, id int64, sshPort, vncPort, coderPort, jupyterPort int32) error {
+	_, err := d.pool.Exec(ctx, `UPDATE environments SET node_port_ssh=$2,node_port_vnc=$3,node_port_coder=$4,node_port_jupyter=$5,updated_at=now() WHERE id=$1`,
+		id, sshPort, vncPort, coderPort, jupyterPort)
 	return err
 }
 
@@ -725,12 +747,16 @@ func (d *DB) UpdateEnvDesired(ctx context.Context, id int64, desired string) err
 	return err
 }
 
-func (d *DB) UpdateEnvironmentConfig(ctx context.Context, id int64, name string, cpu, mem, storage int64, graphical bool, shmEnabled bool, shmMi int64, vncService string, vncPort int32, sshEnc, vncEnc, message string) error {
+func (d *DB) UpdateEnvironmentConfig(ctx context.Context, id int64, name string, cpu, mem, storage int64, graphical, coderEnabled, jupyterEnabled bool, shmEnabled bool, shmMi int64,
+	vncService string, vncPort int32, coderService string, coderPort int32, jupyterService string, jupyterPort int32,
+	sshEnc, vncEnc, coderEnc, jupyterEnc, message string) error {
 	_, err := d.pool.Exec(ctx, `UPDATE environments SET
-		name=$2,cpu_milli=$3,mem_mi=$4,storage_gi=$5,graphical=$6,shm_enabled=$7,shm_mi=$8,vnc_service=$9,node_port_vnc=$10,
-		ssh_password_enc=$11,vnc_password_enc=$12,status_message=$13,updated_at=now()
+		name=$2,cpu_milli=$3,mem_mi=$4,storage_gi=$5,graphical=$6,coder_enabled=$7,jupyter_enabled=$8,shm_enabled=$9,shm_mi=$10,
+		vnc_service=$11,node_port_vnc=$12,coder_service=$13,coder_port=$14,jupyter_service=$15,jupyter_port=$16,
+		ssh_password_enc=$17,vnc_password_enc=$18,coder_password_enc=$19,jupyter_password_enc=$20,status_message=$21,updated_at=now()
 		WHERE id=$1`,
-		id, name, cpu, mem, storage, graphical, shmEnabled, shmMi, vncService, vncPort, sshEnc, vncEnc, message)
+		id, name, cpu, mem, storage, graphical, coderEnabled, jupyterEnabled, shmEnabled, shmMi,
+		vncService, vncPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message)
 	return err
 }
 

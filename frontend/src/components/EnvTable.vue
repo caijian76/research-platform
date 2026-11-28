@@ -83,7 +83,7 @@
             即容器主机名（Pod 名称），创建后不可修改；如需更换请新建环境
           </div>
         </el-form-item>
-        <el-form-item label="root 密码">
+        <el-form-item label="root密码">
           <el-input v-model="form.root_password" type="password" show-password maxlength="64"
             placeholder="留空保持原密码" />
           <div class="small muted" style="width: 100%; margin-top: 4px">
@@ -92,23 +92,40 @@
         </el-form-item>
         <el-form-item label="图形化界面">
           <el-switch v-model="form.graphical" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            {{ form.graphical ? '容器启动 vnc + websockify，可通过 noVNC 桌面连接' : '仅启动 sshd，不提供图形桌面' }}
-          </div>
         </el-form-item>
-        <el-form-item v-if="form.graphical" label="VNC 密码">
+        <el-form-item v-if="form.graphical" label="VNC密码">
           <el-input v-model="form.vnc_password" type="password" show-password maxlength="8"
             placeholder="留空保持原密码" />
           <div class="small muted" style="width: 100%; margin-top: 4px">
             留空表示不修改；如原本未开启图形界面，开启时将自动生成密码
           </div>
         </el-form-item>
+        <el-form-item label="CodeServer">
+          <el-switch v-model="form.coder_enabled" />
+        </el-form-item>
+        <el-form-item v-if="form.coder_enabled" label="CodeServer密码">
+          <el-input v-model="form.coder_password" type="password" show-password maxlength="8"
+            placeholder="留空保持原密码" />
+          <div class="small muted" style="width: 100%; margin-top: 4px">
+            留空表示不修改；如原本未开启，开启时将自动生成 8 位密码
+          </div>
+        </el-form-item>
+        <el-form-item label="Jupyter">
+          <el-switch v-model="form.jupyter_enabled" />
+        </el-form-item>
+        <el-form-item v-if="form.jupyter_enabled" label="Jupyter密码">
+          <el-input v-model="form.jupyter_password" type="password" show-password maxlength="8"
+            placeholder="留空保持原密码" />
+          <div class="small muted" style="width: 100%; margin-top: 4px">
+            留空表示不修改；如原本未开启，开启时将自动生成 8 位密码
+          </div>
+        </el-form-item>
         <el-form-item label="CPU" required>
-          <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="2" /><span class="unit">核</span>
+          <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" /><span class="unit">核</span>
         </el-form-item>
         <el-form-item label="内存" required>
           <div class="mem-line">
-            <el-input-number v-model="form.mem_gib" :min="0.25" :step="1" :precision="1" /><span class="unit">GiB</span>
+            <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" /><span class="unit">GiB</span>
             <div class="shm-block">
               <span class="shm-label">大shm</span>
               <el-tooltip content="写入SHM的内容，会占用内存，请合理分配大小，避免OOM" placement="top">
@@ -122,7 +139,7 @@
           </div>
         </el-form-item>
         <el-form-item v-if="form.rootpv" label="存储" required>
-          <el-input-number v-model="form.storage_gib" :min="Number(editingRow.storage_gi)" :step="5" :precision="0" /><span class="unit">GiB</span>
+          <el-input-number v-model="form.storage_gib" :min="Number(editingRow.storage_gi)" :step="1" :precision="0" /><span class="unit">GiB</span>
           <div class="small muted" style="width: 100%; margin-top: 4px">
             存储只能增加，不能少于当前 {{ gi(editingRow.storage_gi) }} GiB；增加后后台会自动扩容 PVC
           </div>
@@ -172,8 +189,11 @@ const snapshotEnv = ref(null)
 
 const form = reactive({
   name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
-  root_password: '', graphical: true, vnc_password: '', shm_enabled: false, shm_mi: 1024, rootpv: true
+  root_password: '', graphical: true, vnc_password: '',
+  coder_enabled: false, coder_password: '', jupyter_enabled: false, jupyter_password: '',
+  shm_enabled: false, shm_mi: 1024, rootpv: true
 })
+const SERVICE_PW_RE = /^[A-Za-z0-9]{1,8}$/
 
 const shmMaxMi = computed(() => Math.max(1, Math.floor(Number(form.mem_gib || 0) * 512)))
 watch(() => form.mem_gib, () => {
@@ -197,8 +217,10 @@ function openSnapshots(row) {
 }
 
 function portKind(kind) {
-  if (kind === 'ssh') return { label: 'SSH', type: 'info' }
+  if (kind === 'ssh') return { label: '命令行', type: 'success' }
   if (kind === 'vnc') return { label: '图形桌面', type: 'success' }
+  if (kind === 'coder') return { label: 'CodeServer', type: 'success' }
+  if (kind === 'jupyter') return { label: 'Jupyter', type: 'success' }
   return { label: '自定义', type: 'primary' }
 }
 
@@ -253,6 +275,10 @@ async function openEdit(row) {
     root_password: '',
     graphical: !!row.graphical,
     vnc_password: '',
+    coder_enabled: !!row.coder_enabled,
+    coder_password: '',
+    jupyter_enabled: !!row.jupyter_enabled,
+    jupyter_password: '',
     shm_enabled: !!row.shm_enabled,
     shm_mi: Number(row.shm_mi) || 1024,
     rootpv: !!row.rootpv
@@ -275,6 +301,14 @@ async function saveEdit() {
   }
   if (form.graphical && form.vnc_password && (form.vnc_password.length < 6 || form.vnc_password.length > 8)) {
     ElMessage.warning('VNC 密码长度需为 6-8 位')
+    return
+  }
+  if (form.coder_enabled && form.coder_password && !SERVICE_PW_RE.test(form.coder_password)) {
+    ElMessage.warning('Coder 密码需为不超过 8 位的字母或数字')
+    return
+  }
+  if (form.jupyter_enabled && form.jupyter_password && !SERVICE_PW_RE.test(form.jupyter_password)) {
+    ElMessage.warning('Jupyter 密码需为不超过 8 位的字母或数字')
     return
   }
   const oldStorage = Number(row.storage_gi || 0)
@@ -322,6 +356,10 @@ async function saveEdit() {
       root_password: form.root_password || undefined,
       graphical: form.graphical,
       vnc_password: form.graphical ? form.vnc_password || undefined : undefined,
+      coder_enabled: !!form.coder_enabled,
+      coder_password: form.coder_enabled ? form.coder_password || undefined : undefined,
+      jupyter_enabled: !!form.jupyter_enabled,
+      jupyter_password: form.jupyter_enabled ? form.jupyter_password || undefined : undefined,
       shm_enabled: !!form.shm_enabled,
       shm_mi: shmMi
     })
