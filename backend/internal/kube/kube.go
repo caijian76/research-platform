@@ -20,9 +20,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/informers"
+	listersv1 "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/remotecommand"
 
@@ -47,6 +50,9 @@ type Client struct {
 	storageClass string
 	publicHost   string
 	unitNSPrefix string
+	podFactory   informers.SharedInformerFactory
+	podLister    listersv1.PodLister
+	podInformer  cache.SharedIndexInformer
 }
 
 var (
@@ -80,7 +86,33 @@ func New(storageClass, publicHost, unitNSPrefix string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cs: cs, dyn: dyn, cfg: cfg, storageClass: storageClass, publicHost: publicHost, unitNSPrefix: unitNSPrefix}, nil
+	// 共享 informer：只缓存本平台的环境 Pod（带 research-platform=true label），
+	// 所有 Pod 状态读走本地 lister，避免列表页对 apiserver 的 N+1 直连请求。
+	factory := informers.NewSharedInformerFactoryWithOptions(cs, 5*time.Minute,
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) {
+			o.LabelSelector = PlatformLabel + "=true"
+		}))
+	podInf := factory.Core().V1().Pods()
+	return &Client{
+		cs: cs, dyn: dyn, cfg: cfg, storageClass: storageClass, publicHost: publicHost, unitNSPrefix: unitNSPrefix,
+		podFactory: factory, podLister: podInf.Lister(), podInformer: podInf.Informer(),
+	}, nil
+}
+
+// StartInformers 启动共享 informer 并等待初始缓存同步完成。
+// 必须在对外提供 HTTP 服务前调用，否则启动瞬间 lister 为空会导致状态误判。
+func (c *Client) StartInformers(stopCh <-chan struct{}) error {
+	c.podFactory.Start(stopCh)
+	if !cache.WaitForCacheSync(stopCh, c.podInformer.HasSynced) {
+		return errors.New("pod informer cache sync failed")
+	}
+	return nil
+}
+
+// podFromCache 从 informer 本地缓存读取 Pod。NotFound 语义与直连 Get 一致，
+// 调用方原有的 apierrors.IsNotFound 判断无需改动。
+func (c *Client) podFromCache(namespace, name string) (*corev1.Pod, error) {
+	return c.podLister.Pods(namespace).Get(name)
 }
 
 func (c *Client) PublicHost(ctx context.Context) string {
@@ -365,7 +397,7 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 // Service 也要查：主机名同时是 headless Service 的名字，而其他环境会派生
 // <名>-ssh / <名>-novnc，用户完全可以用「别人的服务名」当主机名。
 func (c *Client) EnvironmentNameTaken(ctx context.Context, namespace, podName string) (bool, error) {
-	if _, err := c.cs.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{}); err == nil {
+	if _, err := c.podFromCache(namespace, podName); err == nil {
 		return true, nil
 	} else if !apierrors.IsNotFound(err) {
 		return false, err
@@ -588,7 +620,7 @@ func (c *Client) StopEnvironment(ctx context.Context, e *models.Environment) err
 	// 导致新的环境变量与端口配置不生效。
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		_, getErr := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{})
+		_, getErr := c.podFromCache(e.Namespace, e.PodName)
 		if apierrors.IsNotFound(getErr) {
 			return nil
 		}
@@ -647,7 +679,7 @@ func (c *Client) RestartEnvironment(ctx context.Context, e *models.Environment, 
 	}
 	deadline := time.Now().Add(25 * time.Second)
 	for {
-		_, getErr := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{})
+		_, getErr := c.podFromCache(e.Namespace, e.PodName)
 		if apierrors.IsNotFound(getErr) {
 			break
 		}
@@ -754,7 +786,7 @@ func (c *Client) snapshotClassFor(ctx context.Context, pvc *corev1.PersistentVol
 }
 
 func (c *Client) SyncEnvironmentFilesystem(ctx context.Context, e *models.Environment) error {
-	pod, err := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{})
+	pod, err := c.podFromCache(e.Namespace, e.PodName)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -904,7 +936,7 @@ func (c *Client) RestoreVolumeSnapshot(ctx context.Context, e *models.Environmen
 	if !st.Ready {
 		return errors.New("快照尚未就绪，暂不能恢复")
 	}
-	if _, err := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{}); err == nil {
+	if _, err := c.podFromCache(e.Namespace, e.PodName); err == nil {
 		return errors.New("请先停止环境后再恢复快照")
 	} else if !apierrors.IsNotFound(err) {
 		return err
@@ -1007,7 +1039,7 @@ func (c *Client) RestoreVolumeSnapshot(ctx context.Context, e *models.Environmen
 
 // PodState returns a normalized state and human readable message.
 func (c *Client) PodState(ctx context.Context, e *models.Environment) (string, string) {
-	pod, err := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{})
+	pod, err := c.podFromCache(e.Namespace, e.PodName)
 	if apierrors.IsNotFound(err) {
 		if e.DesiredState == "stopped" {
 			if e.RootPV {

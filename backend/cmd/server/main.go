@@ -50,6 +50,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("init kubernetes client: %v", err)
 	}
+	// 启动共享 informer 并等待初始缓存同步，确保对外服务时 lister 已就绪。
+	informerStop := make(chan struct{})
+	if err := kc.StartInformers(informerStop); err != nil {
+		log.Fatalf("start kubernetes informers: %v", err)
+	}
+	defer close(informerStop)
 	am, err := auth.New(cfg.JWTSecret, cfg.SecretKey)
 	if err != nil {
 		log.Fatalf("init auth: %v", err)
