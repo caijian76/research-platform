@@ -12,7 +12,6 @@
         </p>
       </div>
       <div>
-        <el-button @click="load" :loading="loading"><el-icon><Refresh /></el-icon>&nbsp;刷新</el-button>
         <el-button v-if="!auth.isAdmin" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>&nbsp;新建环境</el-button>
       </div>
     </div>
@@ -165,6 +164,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { useAuth } from '@/stores/auth'
 import { cpuCores, memGiB, gi } from '@/utils'
 import EnvTable from '@/components/EnvTable.vue'
@@ -177,7 +177,7 @@ const memberships = ref([])
 const loading = ref(false)
 const createDialog = ref(false)
 const creating = ref(false)
-let timer = null
+let offEvents = null
 
 const form = reactive({
   unit_id: null, template_id: null, name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
@@ -272,13 +272,18 @@ const memHint = computed(() => {
   return ''
 })
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     envs.value = await api.get('/environments')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
+}
+
+// 后端通过 WebSocket 推送变更信号，收到后静默刷新，不再轮询。
+function refreshFromEvent() {
+  if (document.visibilityState === 'visible') load(true).catch(() => {})
 }
 
 async function loadOptions() {
@@ -457,11 +462,9 @@ async function create() {
 onMounted(async () => {
   await loadOptions()
   await load()
-  timer = setInterval(() => {
-    if (document.visibilityState === 'visible') load()
-  }, 10000)
+  offEvents = onEvent(['environments', 'env', 'overview'], refreshFromEvent)
 })
-onBeforeUnmount(() => timer && clearInterval(timer))
+onBeforeUnmount(() => { if (offEvents) offEvents() })
 </script>
 
 <style scoped>

@@ -99,6 +99,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { cpuCores, memGiB, gi } from '@/utils'
 
 const templates = ref([])
@@ -111,12 +112,12 @@ const form = reactive({
   cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888, enabled: true
 })
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     templates.value = await api.get('/admin/templates')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -198,6 +199,7 @@ async function remove(row) {
 }
 
 onMounted(load)
+onEvent('templates', () => load(true).catch(() => {}))
 </script>
 
 <style scoped>

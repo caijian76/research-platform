@@ -11,7 +11,6 @@
         </div>
         <div>
           <el-tag :type="statusOf(env.status).type">{{ statusOf(env.status).label }}</el-tag>
-          <el-button size="small" circle style="margin-left: 8px" @click="load"><el-icon><Refresh /></el-icon></el-button>
         </div>
       </div>
       <el-alert v-if="env.status !== 'running'" type="warning" :closable="false" show-icon style="margin-bottom: 14px"
@@ -150,6 +149,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { copyText, cpuCores, memGiB, gi, statusOf, fmtTime } from '@/utils'
 
 const props = defineProps({ modelValue: Boolean, envId: Number })
@@ -181,15 +181,20 @@ const vncDisplayUrl = computed(() => {
   }
 })
 
-async function load() {
+async function load(silent = false) {
   if (!props.envId) return
-  loading.value = true
+  if (!silent) loading.value = true
   try {
     env.value = await api.get(`/environments/${props.envId}`)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
+
+// 环境状态/端口变化由 WebSocket 信号驱动；仅弹窗打开时静默刷新。
+onEvent(['env', 'environments', 'ports'], () => {
+  if (props.modelValue) load(true).catch(() => {})
+})
 
 watch(
   () => [props.modelValue, props.envId],

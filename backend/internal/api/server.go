@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,10 +28,11 @@ type Server struct {
 	auth  *auth.Manager
 	cfg   config.Config
 	webFS http.Handler
+	hub   *eventHub
 }
 
 func New(database *db.DB, kc *kube.Client, am *auth.Manager, cfg config.Config) *Server {
-	s := &Server{db: database, kube: kc, auth: am, cfg: cfg}
+	s := &Server{db: database, kube: kc, auth: am, cfg: cfg, hub: newEventHub()}
 	webDir := os.Getenv("WEB_DIR")
 	if webDir == "" {
 		webDir = "./web"
@@ -48,6 +51,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now()})
 	})
+	mux.HandleFunc("GET /api/events", s.handleEventsWS)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 
 	mux.HandleFunc("GET /api/me", s.withAuth(s.handleMe))
@@ -99,7 +103,86 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/audit-logs", s.withAdmin(s.handleDeleteAuditLogs))
 
 	mux.Handle("/", s.webFS)
-	return logMiddleware(mux)
+	return s.broadcastMiddleware(logMiddleware(mux))
+}
+
+// broadcastMiddleware 在所有 HTTP 写操作成功（2xx）后，按方法与路径推断受影响的
+// 数据类别（scope），通过 WebSocket 广播给前端。前端收到信号后调用对应 REST 接口
+// 重新加载。这样无需在每个 handler 里散落广播调用，且只对成功写操作发信号。
+func (s *Server) broadcastMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		if rec.status < 200 || rec.status >= 300 {
+			return
+		}
+		scopes := scopesForWrite(r.Method, r.URL.Path)
+		// 所有写操作都会同步写审计日志（db.Audit 为同步 Exec），
+		// 统一追加 audit，让审计日志页在任何操作后实时更新。
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			scopes = append(scopes, "audit")
+		}
+		if len(scopes) > 0 {
+			s.hub.Broadcast(scopes...)
+		}
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+// Hijack 实现 http.Hijacker，把底层连接劫持转发给 gorilla/websocket。
+// broadcastMiddleware 包裹了所有请求，若 statusRecorder 不实现此接口，
+// WS 升级（/api/events 与 WebSSH）会拿到 500 Internal Server Error。
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := r.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("response writer does not implement http.Hijacker")
+	}
+	return hj.Hijack()
+}
+
+// scopesForWrite 把一次成功的写请求映射到需要刷新的数据类别。
+// 路径与 server.go 路由表保持一致。读操作返回 nil。
+func scopesForWrite(method, path string) []string {
+	// 只读与鉴权类请求不广播。
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		return nil
+	}
+	// 环境域统一分发，子路径（端口/快照）优先于环境本身。
+	if path == "/api/environments" || strings.HasPrefix(path, "/api/environments/") {
+		switch {
+		case strings.Contains(path, "/ports"):
+			return []string{"ports", "env"}
+		case strings.Contains(path, "/snapshots"):
+			return []string{"snapshots"}
+		default: // 环境增删改、启停重启
+			return []string{"environments", "overview", "env"}
+		}
+	}
+	switch {
+	// 单位成员/单位本身 → 单位详情 + 概览 + 单位列表
+	case strings.HasPrefix(path, "/api/units/") ||
+		strings.HasPrefix(path, "/api/admin/units"):
+		return []string{"unit", "units", "overview"}
+	// 模板管理
+	case strings.HasPrefix(path, "/api/admin/templates"):
+		return []string{"templates"}
+	// 用户管理
+	case strings.HasPrefix(path, "/api/admin/users"):
+		return []string{"users", "overview"}
+	// 平台设置
+	case path == "/api/admin/settings":
+		return []string{"settings", "overview"}
+	}
+	return nil
 }
 
 // ---------- middleware ----------

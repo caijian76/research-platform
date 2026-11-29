@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -53,6 +55,54 @@ type Client struct {
 	podFactory   informers.SharedInformerFactory
 	podLister    listersv1.PodLister
 	podInformer  cache.SharedIndexInformer
+	// Pod 状态变更通知：informer 事件节流后回调上层（由上层广播 WebSocket 信号）。
+	changeMu      sync.Mutex
+	onPodChange   func()
+	changeSynced  atomic.Bool
+	lastChangeAt  time.Time
+	changeTimer   *time.Timer
+}
+
+// SetPodChangeHandler 设置 Pod 状态变更回调。上层据此广播 environments 信号，
+// 让前端在环境启停/重启导致 Pod 状态变化时实时刷新，无需轮询。
+func (c *Client) SetPodChangeHandler(fn func()) {
+	c.changeMu.Lock()
+	defer c.changeMu.Unlock()
+	c.onPodChange = fn
+}
+
+// notifyPodChange 对 informer 事件做节流合并：短时间内多次变化合并为一次回调，
+// 保证启动过程中的中间态不会刷屏，同时用 trailing timer 确保最后一次变化一定会通知。
+func (c *Client) notifyPodChange() {
+	if !c.changeSynced.Load() {
+		return
+	}
+	c.changeMu.Lock()
+	defer c.changeMu.Unlock()
+	if c.onPodChange == nil {
+		return
+	}
+	const debounce = 800 * time.Millisecond
+	now := time.Now()
+	if now.Sub(c.lastChangeAt) >= debounce && c.changeTimer == nil {
+		c.lastChangeAt = now
+		fn := c.onPodChange
+		go fn()
+		return
+	}
+	if c.changeTimer != nil {
+		c.changeTimer.Stop()
+	}
+	c.changeTimer = time.AfterFunc(debounce, func() {
+		c.changeMu.Lock()
+		c.changeTimer = nil
+		c.lastChangeAt = time.Now()
+		fn := c.onPodChange
+		c.changeMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	})
 }
 
 var (
@@ -102,10 +152,25 @@ func New(storageClass, publicHost, unitNSPrefix string) (*Client, error) {
 // StartInformers 启动共享 informer 并等待初始缓存同步完成。
 // 必须在对外提供 HTTP 服务前调用，否则启动瞬间 lister 为空会导致状态误判。
 func (c *Client) StartInformers(stopCh <-chan struct{}) error {
+	// 订阅 Pod 变更用于向前端推送状态刷新信号。初始 list 会产生大量 Add 事件，
+	// 故先由 changeSynced 门控屏蔽，等初始同步完成后再放开。
+	c.podInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) { c.notifyPodChange() },
+		UpdateFunc: func(oldObj, newObj any) {
+			oldPod, ok1 := oldObj.(*corev1.Pod)
+			newPod, ok2 := newObj.(*corev1.Pod)
+			if ok1 && ok2 && oldPod.ResourceVersion == newPod.ResourceVersion {
+				return // resync 无实质变化
+			}
+			c.notifyPodChange()
+		},
+		DeleteFunc: func(obj any) { c.notifyPodChange() },
+	})
 	c.podFactory.Start(stopCh)
 	if !cache.WaitForCacheSync(stopCh, c.podInformer.HasSynced) {
 		return errors.New("pod informer cache sync failed")
 	}
+	c.changeSynced.Store(true)
 	return nil
 }
 

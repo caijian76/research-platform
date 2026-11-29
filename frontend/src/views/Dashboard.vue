@@ -175,6 +175,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { useAuth } from '@/stores/auth'
 import { cpuCores, memGiB, gi, pct, statusOf } from '@/utils'
 
@@ -185,8 +186,8 @@ const envs = ref([])
 const runningCount = computed(() => envs.value.filter((e) => e.status === 'running').length)
 const unitNames = computed(() => auth.memberships.map((m) => m.unit_name).filter(Boolean).join('、') || '未加入单位')
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     if (auth.isAdmin) {
       overview.value = await api.get('/admin/overview')
@@ -195,10 +196,11 @@ async function load() {
       envs.value = await api.get('/environments')
     }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 onMounted(load)
+onEvent(['overview', 'environments', 'env', 'unit', 'units'], () => load(true).catch(() => {}))
 </script>
 
 <style scoped>

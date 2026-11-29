@@ -62,6 +62,9 @@ func main() {
 	}
 
 	server := api.New(database, kc, am, cfg)
+	// Pod 状态变化（环境启停/重启等）由 informer 捕获后，广播 environments 信号，
+	// 前端据此实时刷新，替代原来的 10 秒轮询。
+	kc.SetPodChangeHandler(func() { server.Broadcast("environments", "env", "overview") })
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           server.Handler(),

@@ -105,6 +105,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { cpuCores, memGiB, gi, pct } from '@/utils'
 
 const units = ref([])
@@ -127,13 +128,13 @@ const allocated = computed(() => {
   return sum
 })
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     units.value = await api.get('/admin/units')
     limits.value = await api.get('/admin/settings')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -210,6 +211,7 @@ async function remove(row) {
 }
 
 onMounted(load)
+onEvent(['units', 'unit', 'overview', 'settings'], () => load(true).catch(() => {}))
 </script>
 
 <style scoped>

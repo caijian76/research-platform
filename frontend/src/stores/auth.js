@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import api from '@/api'
+import { closeEvents } from '@/ws'
 
 export const useAuth = defineStore('auth', {
   state: () => ({
@@ -29,6 +30,7 @@ export const useAuth = defineStore('auth', {
       return data
     },
     logout() {
+      closeEvents()
       this.token = ''
       this.user = null
       this.memberships = []

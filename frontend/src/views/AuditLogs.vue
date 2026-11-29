@@ -80,6 +80,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { fmtTime } from '@/utils'
 
 const actionLabels = {
@@ -183,14 +184,14 @@ function tagType(action) {
   return 'primary'
 }
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     const data = await api.get('/admin/audit-logs', { params: queryParams() })
     logs.value = data.items || []
     total.value = data.total || 0
   } catch {} finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -275,6 +276,7 @@ async function cleanup() {
 }
 
 onMounted(load)
+onEvent('audit', () => load(true).catch(() => {}))
 </script>
 
 <style scoped>

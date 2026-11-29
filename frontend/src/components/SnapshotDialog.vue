@@ -14,7 +14,6 @@
           <el-button type="primary" :disabled="!canManage || atLimit" @click="openCreate">
             <el-icon><Camera /></el-icon>&nbsp;创建快照
           </el-button>
-          <el-button circle :loading="loading" @click="load()"><el-icon><Refresh /></el-icon></el-button>
         </div>
       </div>
 
@@ -80,9 +79,10 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { gi, fmtTime } from '@/utils'
 
 const props = defineProps({ modelValue: Boolean, env: Object })
@@ -93,7 +93,6 @@ const loading = ref(false)
 const createOpen = ref(false)
 const creating = ref(false)
 const createForm = reactive({ name: '', description: '' })
-let timer = null
 
 const SNAPSHOT_LIMIT = 5
 const atLimit = computed(() => snapshots.value.length >= SNAPSHOT_LIMIT)
@@ -122,34 +121,23 @@ async function load(silent = false) {
   try {
     snapshots.value = await api.get(`/environments/${props.env.id}/snapshots`)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
-function startPoll() {
-  stopPoll()
-  timer = setInterval(() => {
-    if (snapshots.value.some((s) => s.status === 'creating')) load(true).catch(() => {})
-  }, 4000)
-}
-
-function stopPoll() {
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
-}
+// 快照状态变化（创建完成/失败/删除）由后端 WebSocket 信号推送，
+// 弹窗打开时收到信号即静默刷新，不再用 4 秒轮询。
+onEvent('snapshots', () => {
+  if (props.modelValue) load(true).catch(() => {})
+})
 
 function applyOpen(open) {
   if (!open) {
-    stopPoll()
     createOpen.value = false
     return
   }
-  stopPoll()
   snapshots.value = []
   load().catch(() => {})
-  startPoll()
 }
 
 function openCreate() {
@@ -220,7 +208,6 @@ async function remove(row) {
 }
 
 watch(() => [props.modelValue, props.env?.id], ([open]) => applyOpen(open))
-onBeforeUnmount(stopPoll)
 </script>
 
 <style scoped>

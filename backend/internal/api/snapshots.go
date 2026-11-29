@@ -172,19 +172,23 @@ func (s *Server) pollSnapshot(snapID int64, namespace, k8sName string) {
 		if err == nil {
 			if st.Error != "" {
 				_ = s.db.UpdateSnapshotStatus(ctx, snapID, "error", 0, st.Error)
+				s.hub.Broadcast("snapshots")
 				return
 			}
 			if st.Ready {
 				_ = s.db.UpdateSnapshotStatus(ctx, snapID, "ready", st.SizeBytes, "")
+				s.hub.Broadcast("snapshots")
 				return
 			}
 		} else if strings.Contains(err.Error(), "不存在") {
 			_ = s.db.UpdateSnapshotStatus(ctx, snapID, "error", 0, "快照对象不存在")
+			s.hub.Broadcast("snapshots")
 			return
 		}
 		select {
 		case <-ctx.Done():
 			_ = s.db.UpdateSnapshotStatus(context.Background(), snapID, "error", 0, "快照创建超时，请检查集群存储状态")
+			s.hub.Broadcast("snapshots")
 			return
 		case <-time.After(3 * time.Second):
 		}

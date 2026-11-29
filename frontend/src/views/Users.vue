@@ -112,6 +112,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { useAuth } from '@/stores/auth'
 import { fmtTime } from '@/utils'
 
@@ -126,12 +127,12 @@ const form = reactive({
   username: '', display_name: '', email: '', password: '', identity: 'member', unit_id: null, disabled: false
 })
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     users.value = await api.get('/admin/users')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -231,6 +232,10 @@ async function removeUser(row) {
 
 onMounted(() => {
   load()
+  loadUnits().catch(() => {})
+})
+onEvent(['users', 'units', 'unit', 'overview'], () => {
+  load(true).catch(() => {})
   loadUnits().catch(() => {})
 })
 </script>

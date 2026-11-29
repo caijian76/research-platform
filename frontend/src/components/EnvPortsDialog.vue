@@ -14,7 +14,6 @@
             @click="openAdd">
             <el-icon><Plus /></el-icon>&nbsp;添加端口
           </el-button>
-          <el-button circle :loading="loading" @click="load"><el-icon><Refresh /></el-icon></el-button>
         </div>
       </div>
 
@@ -94,6 +93,7 @@
 import { reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { copyText } from '@/utils'
 
 const props = defineProps({ modelValue: Boolean, envId: Number, env: Object })
@@ -113,15 +113,20 @@ function kindTag(kind) {
   return { label: '自定义', type: 'primary' }
 }
 
-async function load() {
+async function load(silent = false) {
   if (!props.envId) return
-  loading.value = true
+  if (!silent) loading.value = true
   try {
     data.value = await api.get(`/environments/${props.envId}/ports`)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
+
+// 端口变更由 WebSocket 信号驱动；仅弹窗打开时静默刷新。
+onEvent('ports', () => {
+  if (props.modelValue) load(true).catch(() => {})
+})
 
 function openAdd() {
   if (!data.value.can_add) {

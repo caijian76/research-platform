@@ -43,6 +43,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { cpuCores, memGiB, gi } from '@/utils'
 
 const loading = ref(false)
@@ -50,8 +51,8 @@ const saving = ref(false)
 const overview = ref({})
 const form = reactive({ cpu_cores: 8, mem_gib: 16, storage_gib: 500 })
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     overview.value = await api.get('/admin/overview')
     const l = overview.value.platform_limits
@@ -59,7 +60,7 @@ async function load() {
     form.mem_gib = Number(l.mem_mi) / 1024
     form.storage_gib = Number(l.storage_gi)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -79,6 +80,9 @@ async function save() {
 }
 
 onMounted(load)
+onEvent(['settings', 'overview'], () => {
+  if (!saving.value) load(true).catch(() => {})
+})
 </script>
 
 <style scoped>

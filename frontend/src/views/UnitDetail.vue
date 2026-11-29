@@ -11,9 +11,6 @@
             命名空间 <span class="mono">{{ unit.namespace }}</span> · {{ unit.description || '暂无描述' }}
           </p>
         </div>
-        <div>
-          <el-button @click="load"><el-icon><Refresh /></el-icon>&nbsp;刷新</el-button>
-        </div>
       </div>
 
       <div class="stat-grid">
@@ -98,10 +95,6 @@
 
         <el-tab-pane label="科研环境" name="envs">
           <div class="panel">
-            <div class="toolbar">
-              <div class="grow"></div>
-              <el-button @click="loadEnvs" :loading="envLoading"><el-icon><Refresh /></el-icon>&nbsp;刷新</el-button>
-            </div>
             <EnvTable :envs="envs" :loading="envLoading" empty-text="该单位还没有科研环境" @reload="loadEnvs" />
           </div>
         </el-tab-pane>
@@ -159,6 +152,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
+import { onEvent } from '@/ws'
 import { useAuth } from '@/stores/auth'
 import { cpuCores, memGiB, gi, pct } from '@/utils'
 import EnvTable from '@/components/EnvTable.vue'
@@ -177,7 +171,7 @@ const tab = ref('members')
 const memberDialog = ref(false)
 const editingMember = ref(null)
 const saving = ref(false)
-let timer = null
+let offEvents = []
 const memberForm = reactive({
   username: '', password: '', display_name: '', role: 'member', cpu_cores: 2, mem_gib: 4, storage_gib: 10
 })
@@ -189,18 +183,18 @@ const memberStorageAvailable = computed(() => {
   return Math.max(0, total - (allocated - own))
 })
 
-async function loadEnvs() {
+async function loadEnvs(silent = false) {
   if (!canManage.value) return
-  envLoading.value = true
+  if (!silent) envLoading.value = true
   try {
     envs.value = await api.get(`/units/${id}/environments`)
   } finally {
-    envLoading.value = false
+    if (!silent) envLoading.value = false
   }
 }
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     const data = await api.get(`/units/${id}`)
     unit.value = data.unit
@@ -214,8 +208,14 @@ async function load() {
       envs.value = all.filter((e) => e.unit_id === id)
     }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
+}
+
+// 环境状态/成员变更由 WebSocket 信号驱动刷新，替代原来的 10 秒轮询。
+function refreshFromEvent() {
+  if (document.visibilityState !== 'visible') return
+  load(true).catch(() => {})
 }
 
 function openAddMember() {
@@ -294,11 +294,9 @@ async function removeMember(row) {
 
 onMounted(async () => {
   await load()
-  timer = setInterval(() => {
-    if (document.visibilityState === 'visible' && tab.value === 'envs') loadEnvs()
-  }, 10000)
+  offEvents.push(onEvent(['unit', 'units', 'overview', 'environments', 'env'], refreshFromEvent))
 })
-onBeforeUnmount(() => timer && clearInterval(timer))
+onBeforeUnmount(() => offEvents.forEach((off) => off()))
 </script>
 
 <style scoped>

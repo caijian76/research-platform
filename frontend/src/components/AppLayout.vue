@@ -76,13 +76,17 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/stores/auth'
+import { connectEvents, closeEvents } from '@/ws'
 
 const auth = useAuth()
 const route = useRoute()
 const router = useRouter()
+
+onMounted(() => connectEvents())
+onBeforeUnmount(() => closeEvents())
 
 const titles = {
   dashboard: '工作台',
