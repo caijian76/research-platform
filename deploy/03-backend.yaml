@@ -19,8 +19,8 @@ spec:
       serviceAccountName: research-platform
       containers:
         - name: server
-          # v0.3.0 版本镜像（CI 根据 tag 构建，内容不可变）
-          image: ghcr.io/caijian76/research-platform-backend:0.3.0
+          # v0.3.1 版本镜像（CI 根据 tag 构建，内容不可变）
+          image: ghcr.io/caijian76/research-platform-backend:0.3.1
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
