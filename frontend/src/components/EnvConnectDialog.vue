@@ -17,7 +17,7 @@
       <el-alert v-if="env.status !== 'running'" type="warning" :closable="false" show-icon style="margin-bottom: 14px"
         :title="env.status_message || '环境尚未运行，服务可用后即可连接'" />
 
-      <div class="conn-grid" :class="{ single: !env.graphical }">
+      <div class="conn-grid" :class="{ single: visiblePanelCount === 1 }">
         <div class="panel inner">
           <div class="conn-head">
             <h4><el-icon><Document /></el-icon> 文本界面 (SSH)</h4>
@@ -161,6 +161,13 @@ const showSsh = ref(false)
 const showVnc = ref(false)
 const showCoder = ref(false)
 const showJupyter = ref(false)
+
+// 面板数：SSH 恒定存在，其余三项按开关显示。只有 1 个面板时用单列铺满，
+// 否则统一两列，避免同样开 2 个服务却因图形桌面开关导致一排 1 个 / 一排 2 个。
+const visiblePanelCount = computed(() => {
+  if (!env.value) return 1
+  return 1 + (env.value.graphical ? 1 : 0) + (env.value.coder_enabled ? 1 : 0) + (env.value.jupyter_enabled ? 1 : 0)
+})
 
 const vncDisplayUrl = computed(() => {
   const url = env.value?.vnc?.url
