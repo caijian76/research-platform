@@ -35,8 +35,13 @@
             {{ cpuCores(row.cpu_milli) }} 核 / {{ memGiB(row.mem_mi) }} GiB / {{ gi(row.storage_gi) }} GiB
           </template>
         </el-table-column>
-        <el-table-column label="端口" width="120">
-          <template #default="{ row }">22→{{ row.ssh_port }} / {{ row.vnc_port }}</template>
+        <el-table-column label="可用服务" min-width="200">
+          <template #default="{ row }">
+            <el-tag size="small" type="success">SSH</el-tag>
+            <el-tag v-if="row.graphical !== false" size="small" type="success" style="margin-left: 4px">noVNC</el-tag>
+            <el-tag v-if="row.coder_enabled !== false" size="small" type="success" style="margin-left: 4px">Coder</el-tag>
+            <el-tag v-if="row.jupyter_enabled !== false" size="small" type="success" style="margin-left: 4px">Jupyter</el-tag>
+          </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
@@ -48,45 +53,55 @@
       <el-empty v-if="!loading && !templates.length" description="暂无模板" />
     </div>
 
-    <el-dialog v-model="dialog" :title="editing ? '编辑模板' : '新建模板'" width="620px" destroy-on-close>
-      <el-form :model="form" label-width="140px">
-        <el-form-item label="模板名称" required>
-          <el-input v-model="form.name" maxlength="60" />
-        </el-form-item>
-        <el-form-item label="描述">
-          <el-input v-model="form.description" type="textarea" :rows="4" maxlength="1000" show-word-limit />
-        </el-form-item>
-        <el-form-item label="容器镜像" required>
-          <el-input v-model="form.image" placeholder="例如 research-workspace:22.04" />
-        </el-form-item>
-        <el-form-item label="推荐最小 CPU" required>
-          <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" /><span class="unit">核</span>
-        </el-form-item>
-        <el-form-item label="推荐最小内存" required>
-          <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" /><span class="unit">GiB</span>
-        </el-form-item>
-        <el-form-item label="推荐最小存储" required>
-          <el-input-number v-model="form.storage_gib" :min="1" :step="1" :precision="0" /><span class="unit">GiB</span>
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            用户创建持久化环境时的推荐最小容量；临时模式不占用存储配额
+    <el-dialog v-model="dialog" :title="editing ? '编辑模板' : '新建模板'" width="680px" destroy-on-close>
+      <div class="tpl-form">
+        <div class="tpl-section-title">基础信息</div>
+        <div class="tpl-field tpl-single">
+          <div class="tpl-label">模板名称</div>
+          <el-input v-model="form.name" maxlength="60" placeholder="例如 Ubuntu 24 科研桌面" />
+        </div>
+        <div class="tpl-field tpl-single">
+          <div class="tpl-label">容器镜像</div>
+          <el-input v-model="form.image" placeholder="镜像地址:tag" />
+        </div>
+        <div class="tpl-field tpl-single">
+          <div class="tpl-label">描述</div>
+          <el-input v-model="form.description" type="textarea" :rows="2" maxlength="1000" show-word-limit />
+        </div>
+        <div class="tpl-section-title">推荐配置</div>
+        <div class="tpl-row tpl-3col">
+          <div class="tpl-field">
+            <div class="tpl-label">CPU（核）</div>
+            <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" style="width:100%" />
           </div>
-        </el-form-item>
-        <el-form-item label="SSH 服务端口" required>
-          <el-input-number v-model="form.ssh_port" :min="1" :max="65535" />
-        </el-form-item>
-        <el-form-item label="noVNC 服务端口" required>
-          <el-input-number v-model="form.vnc_port" :min="1" :max="65535" />
-        </el-form-item>
-        <el-form-item label="Coder Server 服务端口" required>
-          <el-input-number v-model="form.coder_port" :min="1" :max="65535" />
-        </el-form-item>
-        <el-form-item label="Jupyter 服务端口" required>
-          <el-input-number v-model="form.jupyter_port" :min="1" :max="65535" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-switch v-model="form.enabled" active-text="启用" inactive-text="停用" />
-        </el-form-item>
-      </el-form>
+          <div class="tpl-field">
+            <div class="tpl-label">内存（GiB）</div>
+            <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" style="width:100%" />
+          </div>
+          <div class="tpl-field">
+            <div class="tpl-label">存储（GiB）</div>
+            <el-input-number v-model="form.storage_gib" :min="1" :step="1" :precision="0" style="width:100%" />
+          </div>
+        </div>
+        <div class="tpl-section-title">服务与端口</div>
+        <div class="tpl-svc">
+          <div class="tpl-svc-name">SSH</div>
+          <div class="tpl-svc-fixed">● 提供</div>
+          <el-input-number :model-value="22" disabled size="small" controls-position="right" style="width:110px" />
+        </div>
+        <div class="tpl-svc" v-for="svc in serviceRows" :key="svc.key">
+          <div class="tpl-svc-name">{{ svc.label }}</div>
+          <el-switch v-model="form[svc.key]" size="small" />
+          <div class="tpl-svc-state">{{ form[svc.key] ? '● 提供' : '○ 不提供' }}</div>
+          <el-input-number v-if="form[svc.key]" v-model="form[svc.portKey]" :min="1" :max="65535" size="small" controls-position="right" style="width:110px" />
+        </div>
+        <div class="tpl-section-title">状态</div>
+        <div class="tpl-svc">
+          <div class="tpl-svc-name">模板状态</div>
+          <el-switch v-model="form.enabled" size="small" />
+          <div class="tpl-svc-state">{{ form.enabled ? '● 启用' : '○ 停用' }}</div>
+        </div>
+      </div>
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
@@ -109,8 +124,15 @@ const editing = ref(null)
 const saving = ref(false)
 const form = reactive({
   name: '', description: '', image: 'research-workspace:22.04',
-  cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888, enabled: true
+  cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888,
+  graphical: true, coder_enabled: true, jupyter_enabled: true, enabled: true
 })
+const serviceRows = [
+  { key: 'graphical', portKey: 'vnc_port', label: 'noVNC' },
+  { key: 'coder_enabled', portKey: 'coder_port', label: 'Coder Server' },
+  { key: 'jupyter_enabled', portKey: 'jupyter_port', label: 'Jupyter' }
+]
+
 
 async function load(silent = false) {
   if (!silent) loading.value = true
@@ -125,7 +147,8 @@ function openCreate() {
   editing.value = null
   Object.assign(form, {
     name: '', description: '', image: 'research-workspace:22.04',
-    cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888, enabled: true
+    cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888,
+    graphical: true, coder_enabled: true, jupyter_enabled: true, enabled: true
   })
   dialog.value = true
 }
@@ -143,6 +166,9 @@ function openEdit(row) {
     vnc_port: row.vnc_port,
     coder_port: Number(row.coder_port) || 6063,
     jupyter_port: Number(row.jupyter_port) || 8888,
+    graphical: row.graphical !== false,
+    coder_enabled: row.coder_enabled !== false,
+    jupyter_enabled: row.jupyter_enabled !== false,
     enabled: row.enabled
   })
   dialog.value = true
@@ -166,6 +192,9 @@ async function save() {
     vnc_port: Number(form.vnc_port),
     coder_port: Number(form.coder_port),
     jupyter_port: Number(form.jupyter_port),
+    graphical: !!form.graphical,
+    coder_enabled: !!form.coder_enabled,
+    jupyter_enabled: !!form.jupyter_enabled,
     enabled: form.enabled
   }
   if (!payload.name || !payload.image) {
@@ -208,4 +237,16 @@ onEvent('templates', () => load(true).catch(() => {}))
   white-space: pre-line; line-height: 1.5; word-break: break-word; cursor: help;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
 }
+
+.tpl-form { padding: 2px 4px; }
+.tpl-row { display: grid; gap: 16px; margin-bottom: 14px; }
+.tpl-3col { grid-template-columns: repeat(3, 1fr); }
+.tpl-single { margin-bottom: 14px; }
+.tpl-field { min-width: 0; }
+.tpl-label { font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-primary); }
+.tpl-section-title { font-size: 13px; font-weight: 500; color: var(--el-text-color-primary); border-top: 1px solid var(--el-border-color-lighter); padding-top: 12px; margin: 8px 0 12px; }
+.tpl-svc { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
+.tpl-svc-name { width: 110px; font-size: 13px; }
+.tpl-svc-fixed { width: 44px; font-size: 12px; color: var(--el-color-primary); }
+.tpl-svc-state { width: 52px; font-size: 12px; color: var(--el-color-primary); }
 </style>

@@ -20,137 +20,119 @@
       <EnvTable :envs="envs" :loading="loading" @reload="load" />
     </div>
 
-    <el-dialog v-model="createDialog" title="新建科研环境" width="580px" destroy-on-close>
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
-        <div v-if="selectedQuota" class="quota-hint">
-          资源配额：CPU {{ cpuCores(selectedQuota.cpu) }} 核 · 内存 {{ memGiB(selectedQuota.mem) }} GiB · 存储 {{ gi(selectedQuota.storage) }} GiB
-          <span class="muted">（运行中已用 CPU {{ cpuCores(selectedQuota.used_cpu) }} 核 / 内存 {{ memGiB(selectedQuota.used_mem) }} GiB；全部环境已分配存储 {{ gi(selectedQuota.used_storage) }} GiB）</span>
-          <div class="small muted" style="margin-top: 3px">
-            单个环境的 CPU/内存不能超过配额，全部环境存储合计不能超过配额；创建时不占用运行中额度，可创建多个环境，启动时再校验运行资源。
+    <el-dialog v-model="createDialog" title="新建科研环境" width="680px" destroy-on-close>
+      <el-form ref="formRef" :model="form" :rules="rules" label-width="0">
+        <div class="tpl-form">
+          <el-alert v-if="quotaBlocked" type="warning" :closable="false" show-icon style="margin-bottom:12px"
+            :title="quotaBlocked" />
+          <div class="tpl-section-title">基础信息</div>
+          <div class="tpl-field tpl-single">
+            <div class="tpl-label">所属单位</div>
+            <el-select v-model="form.unit_id" placeholder="选择单位" style="width: 100%" @change="applyTemplateDefaults">
+              <el-option v-for="u in unitOptions" :key="u.id" :label="u.name" :value="u.id">
+                <span>{{ u.name }}</span>
+                <span class="small muted" style="float: right">CPU {{ cpuCores(u.cpu_milli) }} 核 / 内存 {{ memGiB(u.mem_mi) }} GiB</span>
+              </el-option>
+            </el-select>
           </div>
-        </div>
-        <el-alert v-if="quotaBlocked" type="warning" :closable="false" show-icon style="margin-bottom: 14px"
-          :title="quotaBlocked" />
-        <el-form-item label="所属单位" required>
-          <el-select v-model="form.unit_id" placeholder="选择单位" style="width: 100%" @change="applyTemplateDefaults">
-            <el-option v-for="u in unitOptions" :key="u.id" :label="u.name" :value="u.id">
-              <span>{{ u.name }}</span>
-              <span class="small muted" style="float: right">CPU {{ cpuCores(u.cpu_milli) }} 核 / 内存 {{ memGiB(u.mem_mi) }} GiB</span>
-            </el-option>
-          </el-select>
-        </el-form-item>
-        <el-form-item label="容器模板" required>
-          <el-select v-model="form.template_id" placeholder="选择模板" style="width: 100%" @change="onTemplateChange">
-            <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id">
-              <span>{{ t.name }}</span>
-              <span style="float: right">
-                <el-tag v-if="t.rootpv" size="small" type="success" style="margin-left: 4px">持久化</el-tag>
-                <el-tag v-if="t.ephemeral" size="small" type="info" style="margin-left: 4px">临时</el-tag>
-              </span>
-            </el-option>
-          </el-select>
-          <div v-if="selectedTemplate" style="margin-top: 4px">
-            <el-tooltip v-if="selectedTemplate.description" placement="top" effect="light" :show-after="200">
-              <template #content>
-                <div style="max-width: 480px; max-height: 320px; overflow: auto; white-space: pre-line; line-height: 1.6; word-break: break-word;">{{ selectedTemplate.description }}</div>
-              </template>
-              <div class="small muted template-desc">{{ selectedTemplate.description }}</div>
-            </el-tooltip>
-            <div v-else class="small muted">暂无描述</div>
-            <div class="small muted" style="margin-top: 4px">（镜像 {{ selectedTemplate.image }}）</div>
-          </div>
-        </el-form-item>
-        <el-form-item v-if="selectedTemplate" label="环境模式" required>
-          <el-radio-group v-model="form.rootpv" @change="applyTemplateDefaults">
-            <el-radio v-if="selectedTemplate.rootpv" :value="true">持久化</el-radio>
-            <el-radio v-if="selectedTemplate.ephemeral" :value="false">临时</el-radio>
-          </el-radio-group>
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            {{ form.rootpv
-              ? '根目录写入独立 PVC，停止或重建后数据保留，并占用存储配额'
-              : '根目录随 Pod 生命周期，删除环境后数据不保留，不占用存储配额' }}
-          </div>
-        </el-form-item>
-        <el-form-item label="主机名称" prop="name">
-          <el-input v-model="form.name" maxlength="48" placeholder="留空自动生成" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            即容器主机名（Pod 名称）：只能用小写字母、数字和连字符，以字母或数字开头结尾，最长 48 位，创建后不可修改。
-            留空将按「{{ defaultHostnameHint }}」生成；同一单位内不允许重名。
-          </div>
-        </el-form-item>
-        <el-form-item label="root 密码">
-          <el-input v-model="form.root_password" type="password" show-password maxlength="64"
-            placeholder="留空自动生成 14 位随机密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            通过环境变量 ROOT_PW 注入，用于 SSH / WebSSH 登录
-          </div>
-        </el-form-item>
-        <el-form-item label="图形化界面">
-          <el-switch v-model="form.graphical" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            {{ form.graphical ? '容器启动 vnc + websockify，可通过 noVNC 桌面连接' : '仅启动 sshd，不提供图形桌面' }}
-          </div>
-        </el-form-item>
-        <el-form-item v-if="form.graphical" label="VNC 密码">
-          <el-input v-model="form.vnc_password" type="password" show-password maxlength="8"
-            placeholder="留空自动生成 8 位随机密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            通过环境变量 VNC_PW 注入，VNC 协议最多 8 位
-          </div>
-        </el-form-item>
-        <el-form-item label="Coder Server">
-          <el-switch v-model="form.coder_enabled" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            {{ form.coder_enabled ? '容器启动 codeserver，通过模板配置的端口访问' : '不启动 Coder Server' }}
-          </div>
-        </el-form-item>
-        <el-form-item v-if="form.coder_enabled" label="Coder 密码">
-          <el-input v-model="form.coder_password" type="password" show-password maxlength="8"
-            placeholder="留空自动生成 8 位随机密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            通过环境变量 CODESERVER_PW 注入，最多 8 位字母或数字
-          </div>
-        </el-form-item>
-        <el-form-item label="Jupyter">
-          <el-switch v-model="form.jupyter_enabled" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            {{ form.jupyter_enabled ? '容器启动 jupyter，通过模板配置的端口访问' : '不启动 Jupyter' }}
-          </div>
-        </el-form-item>
-        <el-form-item v-if="form.jupyter_enabled" label="Jupyter 密码">
-          <el-input v-model="form.jupyter_password" type="password" show-password maxlength="8"
-            placeholder="留空自动生成 8 位随机密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            通过环境变量 JUPYTER_PW 注入，最多 8 位字母或数字
-          </div>
-        </el-form-item>
-        <el-form-item label="CPU" required>
-          <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" /><span class="unit">核</span>
-          <div v-if="cpuHint" class="small" style="width: 100%; margin-top: 4px; color: #e6a23c">{{ cpuHint }}</div>
-        </el-form-item>
-        <el-form-item label="内存" required>
-          <div class="mem-line">
-            <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" /><span class="unit">GiB</span>
-            <div class="shm-block">
-              <span class="shm-label">大shm</span>
-              <el-tooltip content="写入SHM的内容，会占用内存，请合理分配大小，避免OOM" placement="top">
-                <el-icon class="shm-help"><QuestionFilled /></el-icon>
-              </el-tooltip>
-              <el-switch v-model="form.shm_enabled" @change="onShmToggle" />
-              <template v-if="form.shm_enabled">
-                <el-input-number v-model="form.shm_mi" :min="1" :max="shmMaxMi" :step="256" :precision="0" /><span class="unit">Mi</span>
-              </template>
+          <div class="tpl-field tpl-single">
+            <div class="tpl-label">容器模板</div>
+            <el-select v-model="form.template_id" placeholder="选择模板" style="width: 100%" @change="onTemplateChange">
+              <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id">
+                <span>{{ t.name }}</span>
+                <span style="float: right">
+                  <el-tag v-if="t.rootpv" size="small" type="success" style="margin-left: 4px">持久化</el-tag>
+                  <el-tag v-if="t.ephemeral" size="small" type="info" style="margin-left: 4px">临时</el-tag>
+                </span>
+              </el-option>
+            </el-select>
+            <div v-if="selectedTemplate" class="tpl-hint">
+              <div class="template-desc">
+                <el-tooltip v-if="selectedTemplate.description" placement="top" effect="light" :show-after="200">
+                  <template #content>
+                    <div style="max-width: 480px; max-height: 320px; overflow: auto; white-space: pre-line; line-height: 1.6; word-break: break-word;">{{ selectedTemplate.description }}</div>
+                  </template>
+                  <span>{{ selectedTemplate.description }}</span>
+                </el-tooltip>
+                <span v-else>暂无描述</span>
+              </div>
+              <div style="margin-top: 3px">
+                提供服务：SSH
+                <span v-if="selectedTemplate.graphical !== false"> / noVNC</span>
+                <span v-if="selectedTemplate.coder_enabled !== false"> / Coder</span>
+                <span v-if="selectedTemplate.jupyter_enabled !== false"> / Jupyter</span>
+              </div>
             </div>
           </div>
-          <div v-if="memHint" class="small" style="width: 100%; margin-top: 4px; color: #e6a23c">{{ memHint }}</div>
-        </el-form-item>
-        <el-form-item v-if="form.rootpv" label="存储" required>
-          <el-input-number v-model="form.storage_gib" :min="1" :step="1" :precision="0" /><span class="unit">GiB</span>
-          <div v-if="storageHint" class="small" style="width: 100%; margin-top: 4px; color: #e6a23c">{{ storageHint }}</div>
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            根目录 / 下的所有修改会持久化到独立 PVC，停止或重建后保留
+          <div class="tpl-field tpl-single">
+            <div class="tpl-label">主机名称</div>
+            <el-form-item prop="name" style="margin-bottom: 0">
+              <el-input v-model="form.name" maxlength="48" placeholder="留空自动生成" />
+            </el-form-item>
           </div>
-        </el-form-item>
+          <div v-if="selectedTemplate" class="tpl-field tpl-single">
+            <div class="tpl-label">环境模式</div>
+            <el-radio-group v-model="form.rootpv" @change="applyTemplateDefaults">
+              <el-radio v-if="selectedTemplate.rootpv" :value="true">持久化</el-radio>
+              <el-radio v-if="selectedTemplate.ephemeral" :value="false">临时</el-radio>
+            </el-radio-group>
+          </div>
+          <div class="tpl-section-title">推荐配置</div>
+          <div class="tpl-row tpl-3col">
+            <div class="tpl-field">
+              <div class="tpl-label">CPU（核）</div>
+              <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" style="width:100%" />
+            </div>
+            <div class="tpl-field">
+              <div class="tpl-label">内存（GiB）</div>
+              <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" style="width:100%" />
+            </div>
+            <div v-if="form.rootpv" class="tpl-field">
+              <div class="tpl-label">存储（GiB）</div>
+              <el-input-number v-model="form.storage_gib" :min="1" :step="1" :precision="0" style="width:100%" />
+            </div>
+          </div>
+          <div v-if="selectedQuota" class="tpl-hint" style="margin-bottom: 8px">
+            配额：CPU {{ cpuCores(selectedQuota.cpu) }} 核 · 内存 {{ memGiB(selectedQuota.mem) }} GiB · 可用存储 {{ gi(selectedQuota.storage - (selectedQuota.used_storage || 0)) }} GiB
+          </div>
+          <div v-if="cpuHint || memHint || storageHint" class="tpl-hint hint-warn" style="margin-bottom: 8px">
+            {{ cpuHint || memHint || storageHint }}
+          </div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">大 shm</div>
+            <el-switch v-model="form.shm_enabled" size="small" @change="onShmToggle" />
+            <div class="tpl-svc-state" :style="form.shm_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.shm_enabled ? '● 启用' : '○ 关闭' }}</div>
+            <el-input-number v-if="form.shm_enabled" v-model="form.shm_mi" :min="1" :max="shmMaxMi" :step="256" :precision="0" size="small" controls-position="right" style="width:110px" />
+          </div>
+          <div class="tpl-section-title">服务与端口</div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">SSH</div>
+            <div class="tpl-svc-fixed">● 提供</div>
+            <el-input v-model="form.root_password" type="password" show-password maxlength="64"
+              placeholder="root 密码（留空自动生成）" style="flex: 1" />
+          </div>
+          <div v-if="selectedTemplate?.graphical !== false" class="tpl-svc">
+            <div class="tpl-svc-name">noVNC</div>
+            <el-switch v-model="form.graphical" size="small" />
+            <div class="tpl-svc-state" :style="form.graphical ? '' : 'color:var(--el-text-color-secondary)'">{{ form.graphical ? '● 提供' : '○ 不提供' }}</div>
+            <el-input v-if="form.graphical" v-model="form.vnc_password" type="password" show-password maxlength="8"
+              placeholder="VNC 密码（留空自动生成）" style="flex: 1" />
+          </div>
+          <div v-if="selectedTemplate?.coder_enabled !== false" class="tpl-svc">
+            <div class="tpl-svc-name">Coder Server</div>
+            <el-switch v-model="form.coder_enabled" size="small" />
+            <div class="tpl-svc-state" :style="form.coder_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.coder_enabled ? '● 提供' : '○ 不提供' }}</div>
+            <el-input v-if="form.coder_enabled" v-model="form.coder_password" type="password" show-password maxlength="8"
+              placeholder="Coder 密码（留空自动生成）" style="flex: 1" />
+          </div>
+          <div v-if="selectedTemplate?.jupyter_enabled !== false" class="tpl-svc">
+            <div class="tpl-svc-name">Jupyter</div>
+            <el-switch v-model="form.jupyter_enabled" size="small" />
+            <div class="tpl-svc-state" :style="form.jupyter_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.jupyter_enabled ? '● 提供' : '○ 不提供' }}</div>
+            <el-input v-if="form.jupyter_enabled" v-model="form.jupyter_password" type="password" show-password maxlength="8"
+              placeholder="Jupyter 密码（留空自动生成）" style="flex: 1" />
+          </div>
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="createDialog = false">取消</el-button>
@@ -358,6 +340,13 @@ function applyTemplateDefaults() {
   form.cpu_cores = Math.max(0.1, Number(t.cpu_milli) / 1000)
   form.mem_gib = Math.max(0.25, Number(t.mem_mi) / 1024)
   form.storage_gib = form.rootpv ? (Number(t.storage_gi) || 10) : 0
+  // 模板不提供的服务：强制关闭且不渲染开关；提供的服务：默认开启，用户可自行关闭。
+  form.graphical = t.graphical !== false
+  form.coder_enabled = t.coder_enabled !== false
+  form.jupyter_enabled = t.jupyter_enabled !== false
+  if (!form.graphical) form.vnc_password = ''
+  if (!form.coder_enabled) form.coder_password = ''
+  if (!form.jupyter_enabled) form.jupyter_password = ''
 }
 
 async function create() {
@@ -486,4 +475,18 @@ onBeforeUnmount(() => { if (offEvents) offEvents() })
   white-space: pre-line; line-height: 1.5; word-break: break-word; cursor: help;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
 }
+
+.tpl-form { padding: 2px 4px; }
+.tpl-row { display: grid; gap: 16px; margin-bottom: 14px; }
+.tpl-3col { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tpl-single { margin-bottom: 14px; }
+.tpl-field { min-width: 0; }
+.tpl-label { font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-primary); }
+.tpl-section-title { font-size: 13px; font-weight: 500; color: var(--el-text-color-primary); border-top: 1px solid var(--el-border-color-lighter); padding-top: 12px; margin: 8px 0 12px; }
+.tpl-svc { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
+.tpl-svc-name { width: 110px; font-size: 13px; flex-shrink: 0; }
+.tpl-svc-state, .tpl-svc-fixed { width: 56px; font-size: 12px; color: var(--el-color-primary); flex-shrink: 0; }
+.tpl-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.6; }
+.tpl-hint .template-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-word; }
+.hint-warn { color: #e6a23c; }
 </style>

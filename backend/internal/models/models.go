@@ -58,21 +58,24 @@ type Membership struct {
 }
 
 type Template struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Image       string    `json:"image"`
-	RootPV      bool      `json:"rootpv"`
-	Ephemeral   bool      `json:"ephemeral"`
-	CPUMilli    int64     `json:"cpu_milli"`
-	MemMi       int64     `json:"mem_mi"`
-	StorageGi   int64     `json:"storage_gi"`
-	SSHPort     int32     `json:"ssh_port"`
-	VNCPort     int32     `json:"vnc_port"`
-	CoderPort   int32     `json:"coder_port"`
-	JupyterPort int32     `json:"jupyter_port"`
-	Enabled     bool      `json:"enabled"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID             int64     `json:"id"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description"`
+	Image          string    `json:"image"`
+	RootPV         bool      `json:"rootpv"`
+	Ephemeral      bool      `json:"ephemeral"`
+	CPUMilli       int64     `json:"cpu_milli"`
+	MemMi          int64     `json:"mem_mi"`
+	StorageGi      int64     `json:"storage_gi"`
+	SSHPort        int32     `json:"ssh_port"`
+	VNCPort        int32     `json:"vnc_port"`
+	CoderPort      int32     `json:"coder_port"`
+	JupyterPort    int32     `json:"jupyter_port"`
+	Graphical      bool      `json:"graphical"`
+	CoderEnabled   bool      `json:"coder_enabled"`
+	JupyterEnabled bool      `json:"jupyter_enabled"`
+	Enabled        bool      `json:"enabled"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type Environment struct {

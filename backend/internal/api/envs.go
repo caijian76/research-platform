@@ -223,6 +223,17 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "模板不存在或已停用")
 		return
 	}
+	// 模板关闭的服务，用户不可启用：即使前端跳过、直接调 API 传 true 也强制关闭。
+	if !tpl.Graphical {
+		graphicalOff := false
+		req.Graphical = &graphicalOff
+	}
+	if !tpl.CoderEnabled {
+		req.CoderEnabled = false
+	}
+	if !tpl.JupyterEnabled {
+		req.JupyterEnabled = false
+	}
 	mode := tpl.RootPV
 	if req.RootPV != nil {
 		mode = *req.RootPV

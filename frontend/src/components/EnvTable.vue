@@ -60,90 +60,87 @@
     </el-table>
     <el-empty v-if="!loading && !envs.length" :description="emptyText" />
 
-    <el-dialog v-model="editDialog" title="编辑科研环境" width="580px" destroy-on-close>
-      <el-form v-if="editingRow" :model="form" label-width="100px">
-        <div v-if="ownerQuota" class="quota-hint">
-          所属用户 {{ editingRow.username }} 的资源配额：CPU {{ cpuCores(ownerQuota.cpu) }} 核 · 内存 {{ memGiB(ownerQuota.mem) }} GiB · 存储 {{ gi(ownerQuota.storage) }} GiB
-          <span class="muted">（运行中已用 CPU {{ cpuCores(ownerQuota.used_cpu) }} 核 / 内存 {{ memGiB(ownerQuota.used_mem) }} GiB；全部环境已分配存储 {{ gi(ownerQuota.used_storage) }} GiB）</span>
-          <div class="small muted" style="margin-top: 3px">
-            单个环境的 CPU/内存不能超过配额，全部环境存储合计不能超过配额；存储只能增加，启动时再校验运行资源。
+    <el-dialog v-model="editDialog" title="编辑科研环境" width="680px" destroy-on-close>
+      <el-form v-if="editingRow" :model="form" label-width="0">
+        <div class="tpl-form">
+          <div v-if="ownerQuota" class="tpl-hint" style="background: var(--el-fill-color-light); border-radius: 6px; padding: 7px 10px; margin-bottom: 12px">
+            所属用户 {{ editingRow.username }} 配额：CPU {{ cpuCores(ownerQuota.cpu) }} 核 · 内存 {{ memGiB(ownerQuota.mem) }} GiB · 可用存储 {{ gi(ownerQuota.storage - (ownerQuota.used_storage || 0)) }} GiB
           </div>
-        </div>
-        <el-form-item label="容器模板">
-          <el-tag size="small" type="info">{{ editingRow.template_name || '-' }}</el-tag>
-          <span class="small muted" style="margin-left: 8px">创建后不可修改</span>
-        </el-form-item>
-        <el-form-item label="环境模式">
-          <el-tag size="small" :type="editingRow.rootpv ? 'success' : 'info'">{{ editingRow.rootpv ? '持久化' : '临时' }}</el-tag>
-          <span class="small muted" style="margin-left: 8px">创建后不可修改</span>
-        </el-form-item>
-        <el-form-item label="主机名称">
-          <el-input :model-value="editingRow.name" disabled />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            即容器主机名（Pod 名称），创建后不可修改；如需更换请新建环境
-          </div>
-        </el-form-item>
-        <el-form-item label="root密码">
-          <el-input v-model="form.root_password" type="password" show-password maxlength="64"
-            placeholder="留空保持原密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            留空表示不修改；新密码在下次启动后生效
-          </div>
-        </el-form-item>
-        <el-form-item label="图形化界面">
-          <el-switch v-model="form.graphical" />
-        </el-form-item>
-        <el-form-item v-if="form.graphical" label="VNC密码">
-          <el-input v-model="form.vnc_password" type="password" show-password maxlength="8"
-            placeholder="留空保持原密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            留空表示不修改；如原本未开启图形界面，开启时将自动生成密码
-          </div>
-        </el-form-item>
-        <el-form-item label="CodeServer">
-          <el-switch v-model="form.coder_enabled" />
-        </el-form-item>
-        <el-form-item v-if="form.coder_enabled" label="CodeServer密码">
-          <el-input v-model="form.coder_password" type="password" show-password maxlength="8"
-            placeholder="留空保持原密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            留空表示不修改；如原本未开启，开启时将自动生成 8 位密码
-          </div>
-        </el-form-item>
-        <el-form-item label="Jupyter">
-          <el-switch v-model="form.jupyter_enabled" />
-        </el-form-item>
-        <el-form-item v-if="form.jupyter_enabled" label="Jupyter密码">
-          <el-input v-model="form.jupyter_password" type="password" show-password maxlength="8"
-            placeholder="留空保持原密码" />
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            留空表示不修改；如原本未开启，开启时将自动生成 8 位密码
-          </div>
-        </el-form-item>
-        <el-form-item label="CPU" required>
-          <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" /><span class="unit">核</span>
-        </el-form-item>
-        <el-form-item label="内存" required>
-          <div class="mem-line">
-            <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" /><span class="unit">GiB</span>
-            <div class="shm-block">
-              <span class="shm-label">大shm</span>
-              <el-tooltip content="写入SHM的内容，会占用内存，请合理分配大小，避免OOM" placement="top">
-                <el-icon class="shm-help"><QuestionFilled /></el-icon>
-              </el-tooltip>
-              <el-switch v-model="form.shm_enabled" @change="onShmToggle" />
-              <template v-if="form.shm_enabled">
-                <el-input-number v-model="form.shm_mi" :min="1" :max="shmMaxMi" :step="256" :precision="0" /><span class="unit">Mi</span>
-              </template>
+          <div class="tpl-section-title">基础信息</div>
+          <div class="tpl-field tpl-single">
+            <div class="tpl-label">容器模板</div>
+            <div class="tpl-readonly">
+              <span>{{ editingRow.template_name || '-' }}</span>
+              <span class="tpl-readonly-note">创建后不可修改</span>
             </div>
           </div>
-        </el-form-item>
-        <el-form-item v-if="form.rootpv" label="存储" required>
-          <el-input-number v-model="form.storage_gib" :min="Number(editingRow.storage_gi)" :step="1" :precision="0" /><span class="unit">GiB</span>
-          <div class="small muted" style="width: 100%; margin-top: 4px">
-            存储只能增加，不能少于当前 {{ gi(editingRow.storage_gi) }} GiB；增加后后台会自动扩容 PVC
+          <div class="tpl-field tpl-single">
+            <div class="tpl-label">环境模式</div>
+            <div class="tpl-readonly">
+              <span>{{ editingRow.rootpv ? '持久化' : '临时' }}</span>
+              <span class="tpl-readonly-note">创建后不可修改</span>
+            </div>
           </div>
-        </el-form-item>
+          <div class="tpl-field tpl-single">
+            <div class="tpl-label">主机名称</div>
+            <div class="tpl-readonly">
+              <span>{{ editingRow.name }}</span>
+              <span class="tpl-readonly-note">创建后不可修改</span>
+            </div>
+          </div>
+          <div class="tpl-section-title">推荐配置</div>
+          <div class="tpl-row tpl-3col">
+            <div class="tpl-field">
+              <div class="tpl-label">CPU（核）</div>
+              <el-input-number v-model="form.cpu_cores" :min="0.1" :step="0.5" :precision="1" style="width:100%" />
+            </div>
+            <div class="tpl-field">
+              <div class="tpl-label">内存（GiB）</div>
+              <el-input-number v-model="form.mem_gib" :min="0.25" :step="0.5" :precision="1" style="width:100%" />
+            </div>
+            <div v-if="form.rootpv" class="tpl-field">
+              <div class="tpl-label">存储（GiB）</div>
+              <el-input-number v-model="form.storage_gib" :min="Number(editingRow.storage_gi)" :step="1" :precision="0" style="width:100%" />
+            </div>
+          </div>
+          <div v-if="form.rootpv" class="tpl-hint" style="margin-bottom: 8px">
+            存储只能增加，当前 {{ gi(editingRow.storage_gi) }} GiB · 增加后后台自动扩容 PVC
+          </div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">大 shm</div>
+            <el-switch v-model="form.shm_enabled" size="small" @change="onShmToggle" />
+            <div class="tpl-svc-state" :style="form.shm_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.shm_enabled ? '● 启用' : '○ 关闭' }}</div>
+            <el-input-number v-if="form.shm_enabled" v-model="form.shm_mi" :min="1" :max="shmMaxMi" :step="256" :precision="0" size="small" controls-position="right" style="width:110px" />
+          </div>
+          <div class="tpl-section-title">服务与端口</div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">SSH</div>
+            <div class="tpl-svc-fixed">● 提供</div>
+            <el-input v-model="form.root_password" type="password" show-password maxlength="64"
+              placeholder="root 密码（留空保持原密码）" style="flex: 1" />
+          </div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">noVNC</div>
+            <el-switch v-model="form.graphical" size="small" />
+            <div class="tpl-svc-state" :style="form.graphical ? '' : 'color:var(--el-text-color-secondary)'">{{ form.graphical ? '● 提供' : '○ 不提供' }}</div>
+            <el-input v-if="form.graphical" v-model="form.vnc_password" type="password" show-password maxlength="8"
+              placeholder="VNC 密码（留空保持原密码）" style="flex: 1" />
+          </div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">Coder Server</div>
+            <el-switch v-model="form.coder_enabled" size="small" />
+            <div class="tpl-svc-state" :style="form.coder_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.coder_enabled ? '● 提供' : '○ 不提供' }}</div>
+            <el-input v-if="form.coder_enabled" v-model="form.coder_password" type="password" show-password maxlength="8"
+              placeholder="Coder 密码（留空保持原密码）" style="flex: 1" />
+          </div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">Jupyter</div>
+            <el-switch v-model="form.jupyter_enabled" size="small" />
+            <div class="tpl-svc-state" :style="form.jupyter_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.jupyter_enabled ? '● 提供' : '○ 不提供' }}</div>
+            <el-input v-if="form.jupyter_enabled" v-model="form.jupyter_password" type="password" show-password maxlength="8"
+              placeholder="Jupyter 密码（留空保持原密码）" style="flex: 1" />
+          </div>
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="editDialog = false">取消</el-button>
@@ -430,4 +427,18 @@ async function remove(row) {
 .shm-block :deep(.el-input-number) { width: 120px; }
 .shm-label { font-size: 13px; color: #374151; }
 .shm-help { font-size: 14px; color: #6b7280; cursor: help; }
+
+.tpl-form { padding: 2px 4px; }
+.tpl-row { display: grid; gap: 16px; margin-bottom: 14px; }
+.tpl-3col { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tpl-single { margin-bottom: 14px; }
+.tpl-field { min-width: 0; }
+.tpl-label { font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-primary); }
+.tpl-section-title { font-size: 13px; font-weight: 500; color: var(--el-text-color-primary); border-top: 1px solid var(--el-border-color-lighter); padding-top: 12px; margin: 8px 0 12px; }
+.tpl-svc { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
+.tpl-svc-name { width: 110px; font-size: 13px; flex-shrink: 0; }
+.tpl-svc-state, .tpl-svc-fixed { width: 56px; font-size: 12px; color: var(--el-color-primary); flex-shrink: 0; }
+.tpl-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.6; }
+.tpl-readonly { background: var(--el-fill-color-light); border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 7px 10px; font-size: 13px; color: var(--el-text-color-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tpl-readonly-note { font-size: 12px; color: var(--el-text-color-placeholder); }
 </style>

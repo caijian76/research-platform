@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS templates (
 	vnc_port INT NOT NULL DEFAULT 6080,
 	coder_port INT NOT NULL DEFAULT 6063,
 	jupyter_port INT NOT NULL DEFAULT 8888,
+	graphical BOOLEAN NOT NULL DEFAULT TRUE,
+	coder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+	jupyter_enabled BOOLEAN NOT NULL DEFAULT TRUE,
 	enabled BOOLEAN NOT NULL DEFAULT TRUE,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -193,6 +196,9 @@ func (d *DB) Migrate(ctx context.Context) error {
 		`UPDATE templates SET ephemeral=TRUE WHERE rootpv=FALSE`,
 		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS coder_port INT NOT NULL DEFAULT 6063`,
 		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS jupyter_port INT NOT NULL DEFAULT 8888`,
+		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS graphical BOOLEAN NOT NULL DEFAULT TRUE`,
+		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS coder_enabled BOOLEAN NOT NULL DEFAULT TRUE`,
+		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS jupyter_enabled BOOLEAN NOT NULL DEFAULT TRUE`,
 		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS graphical BOOLEAN NOT NULL DEFAULT TRUE`,
 		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shm_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
 		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shm_mi BIGINT NOT NULL DEFAULT 0`,
@@ -579,11 +585,11 @@ func (d *DB) ListUserMemberships(ctx context.Context, userID int64) ([]models.Me
 
 // ---------- templates ----------
 
-const tplCols = `id,name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,enabled,created_at`
+const tplCols = `id,name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,graphical,coder_enabled,jupyter_enabled,enabled,created_at`
 
 func scanTemplate(row pgx.Row) (*models.Template, error) {
 	var t models.Template
-	err := row.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Enabled, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Graphical, &t.CoderEnabled, &t.JupyterEnabled, &t.Enabled, &t.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -607,7 +613,7 @@ func (d *DB) ListTemplates(ctx context.Context, includeDisabled bool) ([]models.
 	out := []models.Template{}
 	for rows.Next() {
 		var t models.Template
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Enabled, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Graphical, &t.CoderEnabled, &t.JupyterEnabled, &t.Enabled, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -620,14 +626,14 @@ func (d *DB) GetTemplate(ctx context.Context, id int64) (*models.Template, error
 }
 
 func (d *DB) CreateTemplate(ctx context.Context, t models.Template) (*models.Template, error) {
-	return scanTemplate(d.pool.QueryRow(ctx, `INSERT INTO templates (name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING `+tplCols,
-		t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Enabled))
+	return scanTemplate(d.pool.QueryRow(ctx, `INSERT INTO templates (name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,graphical,coder_enabled,jupyter_enabled,enabled)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING `+tplCols,
+		t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Graphical, t.CoderEnabled, t.JupyterEnabled, t.Enabled))
 }
 
 func (d *DB) UpdateTemplate(ctx context.Context, t models.Template) error {
-	_, err := d.pool.Exec(ctx, `UPDATE templates SET name=$2,description=$3,image=$4,rootpv=$5,ephemeral=$6,cpu_milli=$7,mem_mi=$8,storage_gi=$9,ssh_port=$10,vnc_port=$11,coder_port=$12,jupyter_port=$13,enabled=$14 WHERE id=$1`,
-		t.ID, t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Enabled)
+	_, err := d.pool.Exec(ctx, `UPDATE templates SET name=$2,description=$3,image=$4,rootpv=$5,ephemeral=$6,cpu_milli=$7,mem_mi=$8,storage_gi=$9,ssh_port=$10,vnc_port=$11,coder_port=$12,jupyter_port=$13,graphical=$14,coder_enabled=$15,jupyter_enabled=$16,enabled=$17 WHERE id=$1`,
+		t.ID, t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Graphical, t.CoderEnabled, t.JupyterEnabled, t.Enabled)
 	return err
 }
 
