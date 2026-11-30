@@ -11,14 +11,6 @@
               : '查看您的单位配额并快速进入科研环境') }}
         </p>
       </div>
-      <div>
-        <el-button v-if="!auth.isAdmin" type="primary" @click="$router.push('/environments')">
-          <el-icon><Plus /></el-icon>&nbsp;新建科研环境
-        </el-button>
-        <el-button v-else @click="$router.push('/environments')">
-          <el-icon><Monitor /></el-icon>&nbsp;查看科研环境
-        </el-button>
-      </div>
     </div>
 
     <template v-if="auth.isAdmin">

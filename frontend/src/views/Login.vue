@@ -10,7 +10,7 @@
       </div>
       <h1>为科研人员提供<br />开箱即用的持久化容器环境</h1>
       <p>
-        基于 Kubernetes 与 RootPV 持久化根文件系统，几分钟内获得带 SSH 与图形桌面（noVNC）的科研工作空间。
+        基于 Kubernetes 与 RootPV 持久化根文件系统，几分钟内获得带多种功能(包含SSH文本界面、图形化界面、CodeServer、Jupyter)的科研工作空间。
         平台按二级单位隔离命名空间，支持多级资源配额管理。
       </p>
       <div class="hero-badges">
@@ -42,7 +42,7 @@
           </el-button>
         </el-form>
         <div class="login-tip">
-          初始平台管理员账号由部署时配置（默认 admin）。若忘记密码，请联系平台管理员重置。
+          初始平台管理员账号由部署时配置(默认 admin)。若忘记密码，请联系平台管理员重置。
         </div>
       </div>
     </div>

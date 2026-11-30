@@ -20,7 +20,7 @@ spec:
       containers:
         - name: server
           # v0.3.2-local-informer（本地构建 informer 版，私有仓库分发）
-          image: ghcr.io/caijian76/research-platform-backend:0.4.0
+          image: ghcr.io/caijian76/research-platform-backend:0.4.1
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
