@@ -9,7 +9,7 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 CTX="$DIST/backend-context"
-WORKSPACE_IMAGE="registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.0"
+WORKSPACE_IMAGE="registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.1"
 mkdir -p "$DIST/images" "$CTX"
 
 echo "==> building frontend"

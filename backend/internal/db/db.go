@@ -79,8 +79,16 @@ CREATE TABLE IF NOT EXISTS memberships (
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 	UNIQUE(unit_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS template_categories (
+	id BIGSERIAL PRIMARY KEY,
+	code TEXT UNIQUE NOT NULL,
+	name TEXT NOT NULL,
+	sort INT NOT NULL DEFAULT 0,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS templates (
 	id BIGSERIAL PRIMARY KEY,
+	category_id BIGINT NOT NULL REFERENCES template_categories(id),
 	name TEXT UNIQUE NOT NULL,
 	description TEXT NOT NULL DEFAULT '',
 	image TEXT NOT NULL,
@@ -99,6 +107,16 @@ CREATE TABLE IF NOT EXISTS templates (
 	enabled BOOLEAN NOT NULL DEFAULT TRUE,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS template_services (
+	id BIGSERIAL PRIMARY KEY,
+	template_id BIGINT NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	port INT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_template_service_tpl ON template_services(template_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_template_service_name ON template_services(template_id, lower(name));
 CREATE TABLE IF NOT EXISTS environments (
 	id BIGSERIAL PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -120,6 +138,9 @@ CREATE TABLE IF NOT EXISTS environments (
 	graphical BOOLEAN NOT NULL DEFAULT TRUE,
 	coder_enabled BOOLEAN NOT NULL DEFAULT FALSE,
 	jupyter_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+	template_graphical BOOLEAN,
+	template_coder_enabled BOOLEAN,
+	template_jupyter_enabled BOOLEAN,
 	shm_enabled BOOLEAN NOT NULL DEFAULT FALSE,
 	shm_mi BIGINT NOT NULL DEFAULT 0,
 	ssh_port INT NOT NULL DEFAULT 22,
@@ -156,6 +177,17 @@ CREATE TABLE IF NOT EXISTS env_ports (
 );
 CREATE INDEX IF NOT EXISTS idx_env_port_env ON env_ports(env_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_env_port_unique ON env_ports(env_id, container_port, protocol);
+CREATE TABLE IF NOT EXISTS env_services (
+	id BIGSERIAL PRIMARY KEY,
+	env_id BIGINT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	port INT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	enabled BOOLEAN NOT NULL DEFAULT TRUE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_env_service_env ON env_services(env_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_env_service_name ON env_services(env_id, lower(name));
 CREATE TABLE IF NOT EXISTS snapshots (
 	id BIGSERIAL PRIMARY KEY,
 	env_id BIGINT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
@@ -212,6 +244,18 @@ func (d *DB) Migrate(ctx context.Context) error {
 		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS node_port_jupyter INT NOT NULL DEFAULT 0`,
 		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS coder_password_enc TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS jupyter_password_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE template_services ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE env_services ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE env_services ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS template_graphical BOOLEAN`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS template_coder_enabled BOOLEAN`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS template_jupyter_enabled BOOLEAN`,
+		`UPDATE environments e SET template_graphical=t.graphical, template_coder_enabled=t.coder_enabled, template_jupyter_enabled=t.jupyter_enabled FROM templates t WHERE e.template_id=t.id AND (e.template_graphical IS NULL OR e.template_coder_enabled IS NULL OR e.template_jupyter_enabled IS NULL)`,
+		`INSERT INTO template_categories (code,name,sort) VALUES ('os','操作系统',10),('database','数据库',20) ON CONFLICT (code) DO NOTHING`,
+		`ALTER TABLE templates ADD COLUMN IF NOT EXISTS category_id BIGINT`,
+		`UPDATE templates SET category_id=(SELECT id FROM template_categories WHERE code='os') WHERE category_id IS NULL`,
+		`ALTER TABLE templates ALTER COLUMN category_id SET NOT NULL`,
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='templates_category_id_fkey') THEN ALTER TABLE templates ADD CONSTRAINT templates_category_id_fkey FOREIGN KEY (category_id) REFERENCES template_categories(id) ON DELETE RESTRICT; END IF; END $$`,
 	}
 	for _, q := range migrations {
 		if _, err := d.pool.Exec(ctx, q); err != nil {
@@ -242,16 +286,16 @@ func (d *DB) Seed(ctx context.Context, adminUser, adminPass, templateImage strin
 	}
 	if count == 0 && templateImage != "" {
 		if _, err := d.pool.Exec(ctx, `INSERT INTO templates
-			(name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
-			VALUES ($1,$2,$3,TRUE,TRUE,2000,4096,10,22,6901,6063,8888,TRUE)`,
+			(category_id, name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
+			VALUES ((SELECT id FROM template_categories WHERE code='os'),$1,$2,$3,TRUE,TRUE,2000,4096,10,22,6901,6063,8888,TRUE)`,
 			"Ubuntu 24 一体化科研桌面 (RootPV)",
 			"支持持久化或临时模式的 Ubuntu 24 桌面环境，内置 sshd、VNC 与 websockify(6901)。",
 			templateImage); err != nil {
 			return err
 		}
 		if _, err := d.pool.Exec(ctx, `INSERT INTO templates
-			(name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
-			VALUES ($1,$2,$3,FALSE,TRUE,1000,2048,0,22,6901,6063,8888,TRUE)`,
+			(category_id, name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
+			VALUES ((SELECT id FROM template_categories WHERE code='os'),$1,$2,$3,FALSE,TRUE,1000,2048,0,22,6901,6063,8888,TRUE)`,
 			"Ubuntu 24 临时环境",
 			"非持久化 Ubuntu 24 桌面环境，适合临时计算任务。",
 			templateImage); err != nil {
@@ -585,11 +629,12 @@ func (d *DB) ListUserMemberships(ctx context.Context, userID int64) ([]models.Me
 
 // ---------- templates ----------
 
-const tplCols = `id,name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,graphical,coder_enabled,jupyter_enabled,enabled,created_at`
+const tplCols = `t.id,t.category_id,c.code AS category_code,c.name AS category_name,t.name,t.description,t.image,t.rootpv,t.ephemeral,t.cpu_milli,t.mem_mi,t.storage_gi,t.ssh_port,t.vnc_port,t.coder_port,t.jupyter_port,t.graphical,t.coder_enabled,t.jupyter_enabled,t.enabled,t.created_at`
+const tplFrom = ` FROM templates t JOIN template_categories c ON c.id=t.category_id`
 
 func scanTemplate(row pgx.Row) (*models.Template, error) {
 	var t models.Template
-	err := row.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Graphical, &t.CoderEnabled, &t.JupyterEnabled, &t.Enabled, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.CategoryID, &t.CategoryCode, &t.CategoryName, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Graphical, &t.CoderEnabled, &t.JupyterEnabled, &t.Enabled, &t.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -600,41 +645,154 @@ func scanTemplate(row pgx.Row) (*models.Template, error) {
 }
 
 func (d *DB) ListTemplates(ctx context.Context, includeDisabled bool) ([]models.Template, error) {
-	q := `SELECT ` + tplCols + ` FROM templates`
+	q := `SELECT ` + tplCols + tplFrom
 	if !includeDisabled {
-		q += ` WHERE enabled=TRUE`
+		q += ` WHERE t.enabled=TRUE`
 	}
-	q += ` ORDER BY id`
+	q += ` ORDER BY c.sort, t.id`
 	rows, err := d.pool.Query(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []models.Template{}
 	for rows.Next() {
 		var t models.Template
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Graphical, &t.CoderEnabled, &t.JupyterEnabled, &t.Enabled, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.CategoryID, &t.CategoryCode, &t.CategoryName, &t.Name, &t.Description, &t.Image, &t.RootPV, &t.Ephemeral, &t.CPUMilli, &t.MemMi, &t.StorageGi, &t.SSHPort, &t.VNCPort, &t.CoderPort, &t.JupyterPort, &t.Graphical, &t.CoderEnabled, &t.JupyterEnabled, &t.Enabled, &t.CreatedAt); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		svcRows, err := d.pool.Query(ctx, `SELECT template_id,id,name,port,description FROM template_services ORDER BY template_id,id`)
+		if err != nil {
+			return nil, err
+		}
+		byTpl := map[int64][]models.TemplateService{}
+		for svcRows.Next() {
+			var tplID int64
+			var s models.TemplateService
+			if err := svcRows.Scan(&tplID, &s.ID, &s.Name, &s.Port, &s.Description); err != nil {
+				svcRows.Close()
+				return nil, err
+			}
+			byTpl[tplID] = append(byTpl[tplID], s)
+		}
+		svcRows.Close()
+		if err := svcRows.Err(); err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i].Services = byTpl[out[i].ID]
+		}
+	}
+	return out, nil
+}
+
+func (d *DB) listTemplateServices(ctx context.Context, templateID int64) ([]models.TemplateService, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id,name,port,description FROM template_services WHERE template_id=$1 ORDER BY id`, templateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.TemplateService{}
+	for rows.Next() {
+		var s models.TemplateService
+		if err := rows.Scan(&s.ID, &s.Name, &s.Port, &s.Description); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
 	}
 	return out, rows.Err()
 }
 
 func (d *DB) GetTemplate(ctx context.Context, id int64) (*models.Template, error) {
-	return scanTemplate(d.pool.QueryRow(ctx, `SELECT `+tplCols+` FROM templates WHERE id=$1`, id))
+	t, err := scanTemplate(d.pool.QueryRow(ctx, `SELECT `+tplCols+tplFrom+` WHERE t.id=$1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if t.Services, err = d.listTemplateServices(ctx, id); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func setTemplateServicesTx(ctx context.Context, tx pgx.Tx, templateID int64, services []models.TemplateService) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM template_services WHERE template_id=$1`, templateID); err != nil {
+		return err
+	}
+	for _, s := range services {
+		if _, err := tx.Exec(ctx, `INSERT INTO template_services (template_id,name,port,description) VALUES ($1,$2,$3,$4)`,
+			templateID, strings.TrimSpace(s.Name), s.Port, strings.TrimSpace(s.Description)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *DB) ListTemplateCategories(ctx context.Context) ([]models.TemplateCategory, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id,code,name,sort FROM template_categories ORDER BY sort,id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.TemplateCategory{}
+	for rows.Next() {
+		var c models.TemplateCategory
+		if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.Sort); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) TemplateCategoryExists(ctx context.Context, id int64) (bool, error) {
+	var exists bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM template_categories WHERE id=$1)`, id).Scan(&exists)
+	return exists, err
 }
 
 func (d *DB) CreateTemplate(ctx context.Context, t models.Template) (*models.Template, error) {
-	return scanTemplate(d.pool.QueryRow(ctx, `INSERT INTO templates (name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,graphical,coder_enabled,jupyter_enabled,enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING `+tplCols,
-		t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Graphical, t.CoderEnabled, t.JupyterEnabled, t.Enabled))
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var id int64
+	err = tx.QueryRow(ctx, `INSERT INTO templates (category_id,name,description,image,rootpv,ephemeral,cpu_milli,mem_mi,storage_gi,ssh_port,vnc_port,coder_port,jupyter_port,graphical,coder_enabled,jupyter_enabled,enabled)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+		t.CategoryID, t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Graphical, t.CoderEnabled, t.JupyterEnabled, t.Enabled).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	if err := setTemplateServicesTx(ctx, tx, id, t.Services); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return d.GetTemplate(ctx, id)
 }
 
 func (d *DB) UpdateTemplate(ctx context.Context, t models.Template) error {
-	_, err := d.pool.Exec(ctx, `UPDATE templates SET name=$2,description=$3,image=$4,rootpv=$5,ephemeral=$6,cpu_milli=$7,mem_mi=$8,storage_gi=$9,ssh_port=$10,vnc_port=$11,coder_port=$12,jupyter_port=$13,graphical=$14,coder_enabled=$15,jupyter_enabled=$16,enabled=$17 WHERE id=$1`,
-		t.ID, t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Graphical, t.CoderEnabled, t.JupyterEnabled, t.Enabled)
-	return err
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE templates SET category_id=$2,name=$3,description=$4,image=$5,rootpv=$6,ephemeral=$7,cpu_milli=$8,mem_mi=$9,storage_gi=$10,ssh_port=$11,vnc_port=$12,coder_port=$13,jupyter_port=$14,graphical=$15,coder_enabled=$16,jupyter_enabled=$17,enabled=$18 WHERE id=$1`,
+		t.ID, t.CategoryID, t.Name, t.Description, t.Image, t.RootPV, t.Ephemeral, t.CPUMilli, t.MemMi, t.StorageGi, t.SSHPort, t.VNCPort, t.CoderPort, t.JupyterPort, t.Graphical, t.CoderEnabled, t.JupyterEnabled, t.Enabled); err != nil {
+		return err
+	}
+	if err := setTemplateServicesTx(ctx, tx, t.ID, t.Services); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (d *DB) DeleteTemplate(ctx context.Context, id int64) error {
@@ -646,13 +804,14 @@ func (d *DB) DeleteTemplate(ctx context.Context, id int64) error {
 
 const envCols = `id,name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,coder_service,jupyter_service,image,
 	cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,node_port_ssh,node_port_vnc,node_port_coder,node_port_jupyter,ssh_user,
-	ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,created_at,updated_at`
+	ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,created_at,updated_at,template_graphical,template_coder_enabled,template_jupyter_enabled`
 
 func scanEnv(row pgx.Row) (*models.Environment, error) {
 	var e models.Environment
 	err := row.Scan(&e.ID, &e.Name, &e.UnitID, &e.UserID, &e.TemplateID, &e.Namespace, &e.PodName, &e.PVCName, &e.SSHService, &e.VNCService, &e.CoderService, &e.JupyterService, &e.Image,
 		&e.CPUMilli, &e.MemMi, &e.StorageGi, &e.RootPV, &e.Graphical, &e.CoderEnabled, &e.JupyterEnabled, &e.ShmEnabled, &e.ShmMi, &e.SSHPort, &e.VNCPort, &e.CoderPort, &e.JupyterPort, &e.NodePortSSH, &e.NodePortVNC, &e.NodePortCoder, &e.NodePortJupyter, &e.SSHUser,
-		&e.SSHPasswordEnc, &e.VNCPasswordEnc, &e.CoderPasswordEnc, &e.JupyterPasswordEnc, &e.DesiredState, &e.Status, &e.StatusMessage, &e.CreatedAt, &e.UpdatedAt)
+		&e.SSHPasswordEnc, &e.VNCPasswordEnc, &e.CoderPasswordEnc, &e.JupyterPasswordEnc, &e.DesiredState, &e.Status, &e.StatusMessage, &e.CreatedAt, &e.UpdatedAt,
+		&e.TemplateGraphical, &e.TemplateCoder, &e.TemplateJupyter)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -663,18 +822,71 @@ func scanEnv(row pgx.Row) (*models.Environment, error) {
 }
 
 func (d *DB) CreateEnvironment(ctx context.Context, e *models.Environment) (*models.Environment, error) {
-	return scanEnv(d.pool.QueryRow(ctx, `INSERT INTO environments
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	env, err := scanEnv(tx.QueryRow(ctx, `INSERT INTO environments
 		(name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,coder_service,jupyter_service,image,
-		cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,ssh_user,ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)
+		cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,ssh_user,ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,template_graphical,template_coder_enabled,template_jupyter_enabled)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)
 		RETURNING `+envCols,
 		e.Name, e.UnitID, e.UserID, e.TemplateID, e.Namespace, e.PodName, e.PVCName, e.SSHService, e.VNCService, e.CoderService, e.JupyterService, e.Image,
 		e.CPUMilli, e.MemMi, e.StorageGi, e.RootPV, e.Graphical, e.CoderEnabled, e.JupyterEnabled, e.ShmEnabled, e.ShmMi, e.SSHPort, e.VNCPort, e.CoderPort, e.JupyterPort,
-		e.SSHUser, e.SSHPasswordEnc, e.VNCPasswordEnc, e.CoderPasswordEnc, e.JupyterPasswordEnc, e.DesiredState, e.Status, e.StatusMessage))
+		e.SSHUser, e.SSHPasswordEnc, e.VNCPasswordEnc, e.CoderPasswordEnc, e.JupyterPasswordEnc, e.DesiredState, e.Status, e.StatusMessage,
+		e.TemplateGraphical, e.TemplateCoder, e.TemplateJupyter))
+	if err != nil {
+		return nil, err
+	}
+	if err := setEnvServicesTx(ctx, tx, env.ID, e.Services); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return d.GetEnvironment(ctx, env.ID)
 }
 
 func (d *DB) GetEnvironment(ctx context.Context, id int64) (*models.Environment, error) {
-	return scanEnv(d.pool.QueryRow(ctx, `SELECT `+envCols+` FROM environments WHERE id=$1`, id))
+	e, err := scanEnv(d.pool.QueryRow(ctx, `SELECT `+envCols+` FROM environments WHERE id=$1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if e.Services, err = d.listEnvServices(ctx, id); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (d *DB) listEnvServices(ctx context.Context, envID int64) ([]models.EnvService, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id,name,port,description,enabled FROM env_services WHERE env_id=$1 ORDER BY id`, envID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.EnvService{}
+	for rows.Next() {
+		var s models.EnvService
+		if err := rows.Scan(&s.ID, &s.Name, &s.Port, &s.Description, &s.Enabled); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func setEnvServicesTx(ctx context.Context, tx pgx.Tx, envID int64, services []models.EnvService) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM env_services WHERE env_id=$1`, envID); err != nil {
+		return err
+	}
+	for _, s := range services {
+		if _, err := tx.Exec(ctx, `INSERT INTO env_services (env_id,name,port,description,enabled) VALUES ($1,$2,$3,$4,$5)`,
+			envID, strings.TrimSpace(s.Name), s.Port, strings.TrimSpace(s.Description), s.Enabled); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // EnvironmentExistsByPodName 判断同一命名空间下是否已存在同名主机（Pod 名称）。
@@ -702,39 +914,133 @@ func (d *DB) ListEnvironments(ctx context.Context, unitID, userID int64) ([]mode
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []models.Environment{}
 	for rows.Next() {
 		e, err := scanEnv(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, *e)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		ids := make([]int64, 0, len(out))
+		for i := range out {
+			ids = append(ids, out[i].ID)
+		}
+		svcRows, err := d.pool.Query(ctx, `SELECT env_id,id,name,port,description,enabled FROM env_services WHERE env_id = ANY($1) ORDER BY env_id,id`, ids)
+		if err != nil {
+			return nil, err
+		}
+		byEnv := map[int64][]models.EnvService{}
+		for svcRows.Next() {
+			var envID int64
+			var s models.EnvService
+			if err := svcRows.Scan(&envID, &s.ID, &s.Name, &s.Port, &s.Description, &s.Enabled); err != nil {
+				svcRows.Close()
+				return nil, err
+			}
+			byEnv[envID] = append(byEnv[envID], s)
+		}
+		svcRows.Close()
+		if err := svcRows.Err(); err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i].Services = byEnv[out[i].ID]
+		}
+	}
+	return out, nil
 }
 
 func (d *DB) ListEnvironmentsWithNames(ctx context.Context, unitID, userID int64) ([]models.Environment, error) {
 	list, err := d.ListEnvironments(ctx, unitID, userID)
-	if err != nil {
-		return nil, err
+	if err != nil || len(list) == 0 {
+		return list, err
 	}
-	for i := range list {
-		e := &list[i]
-		if u, err := d.GetUnit(ctx, e.UnitID); err == nil {
-			e.UnitName = u.Name
-			e.UnitSlug = u.Slug
-		}
-		if usr, err := d.GetUserByID(ctx, e.UserID); err == nil {
-			e.Username = usr.Username
+
+	unitIDs := map[int64]struct{}{}
+	userIDs := map[int64]struct{}{}
+	tplIDs := map[int64]struct{}{}
+	for _, e := range list {
+		unitIDs[e.UnitID] = struct{}{}
+		if e.UserID > 0 {
+			userIDs[e.UserID] = struct{}{}
 		}
 		if e.TemplateID > 0 {
-			if t, err := d.GetTemplate(ctx, e.TemplateID); err == nil {
-				e.TemplateName = t.Name
+			tplIDs[e.TemplateID] = struct{}{}
+		}
+	}
+
+	type unitMeta struct{ name, slug string }
+	units := map[int64]unitMeta{}
+	if ids := keysOf(unitIDs); len(ids) > 0 {
+		if rows, err := d.pool.Query(ctx, `SELECT id,name,slug FROM units WHERE id = ANY($1)`, ids); err == nil {
+			for rows.Next() {
+				var id int64
+				var m unitMeta
+				if rows.Scan(&id, &m.name, &m.slug) == nil {
+					units[id] = m
+				}
 			}
+			rows.Close()
+		}
+	}
+
+	usernames := map[int64]string{}
+	if ids := keysOf(userIDs); len(ids) > 0 {
+		if rows, err := d.pool.Query(ctx, `SELECT id,username FROM users WHERE id = ANY($1)`, ids); err == nil {
+			for rows.Next() {
+				var id int64
+				var name string
+				if rows.Scan(&id, &name) == nil {
+					usernames[id] = name
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	templates := map[int64]string{}
+	if ids := keysOf(tplIDs); len(ids) > 0 {
+		if rows, err := d.pool.Query(ctx, `SELECT id,name FROM templates WHERE id = ANY($1)`, ids); err == nil {
+			for rows.Next() {
+				var id int64
+				var name string
+				if rows.Scan(&id, &name) == nil {
+					templates[id] = name
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	for i := range list {
+		e := &list[i]
+		if m, ok := units[e.UnitID]; ok {
+			e.UnitName = m.name
+			e.UnitSlug = m.slug
+		}
+		if name, ok := usernames[e.UserID]; ok {
+			e.Username = name
+		}
+		if name, ok := templates[e.TemplateID]; ok {
+			e.TemplateName = name
 		}
 	}
 	return list, nil
+}
+
+func keysOf(m map[int64]struct{}) []int64 {
+	out := make([]int64, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 func (d *DB) UpdateEnvStatus(ctx context.Context, id int64, status, message string) error {
@@ -755,15 +1061,25 @@ func (d *DB) UpdateEnvDesired(ctx context.Context, id int64, desired string) err
 
 func (d *DB) UpdateEnvironmentConfig(ctx context.Context, id int64, name string, cpu, mem, storage int64, graphical, coderEnabled, jupyterEnabled bool, shmEnabled bool, shmMi int64,
 	vncService string, vncPort int32, coderService string, coderPort int32, jupyterService string, jupyterPort int32,
-	sshEnc, vncEnc, coderEnc, jupyterEnc, message string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE environments SET
+	sshEnc, vncEnc, coderEnc, jupyterEnc, message string, services []models.EnvService) error {
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE environments SET
 		name=$2,cpu_milli=$3,mem_mi=$4,storage_gi=$5,graphical=$6,coder_enabled=$7,jupyter_enabled=$8,shm_enabled=$9,shm_mi=$10,
-		vnc_service=$11,node_port_vnc=$12,coder_service=$13,coder_port=$14,jupyter_service=$15,jupyter_port=$16,
+		vnc_service=$11,vnc_port=$12,coder_service=$13,coder_port=$14,jupyter_service=$15,jupyter_port=$16,
 		ssh_password_enc=$17,vnc_password_enc=$18,coder_password_enc=$19,jupyter_password_enc=$20,status_message=$21,updated_at=now()
 		WHERE id=$1`,
 		id, name, cpu, mem, storage, graphical, coderEnabled, jupyterEnabled, shmEnabled, shmMi,
-		vncService, vncPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message)
-	return err
+		vncService, vncPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message); err != nil {
+		return err
+	}
+	if err := setEnvServicesTx(ctx, tx, id, services); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (d *DB) DeleteEnvironmentRow(ctx context.Context, id int64) error {
@@ -1074,5 +1390,3 @@ func (d *DB) DeleteAuditLogsBefore(ctx context.Context, cutoff time.Time) (int64
 	}
 	return tag.RowsAffected(), nil
 }
-
-func (d *DB) Now() time.Time { return time.Now() }

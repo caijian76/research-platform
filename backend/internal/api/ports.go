@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"research-platform/backend/internal/kube"
 	"research-platform/backend/internal/models"
 )
 
@@ -80,8 +81,7 @@ func (s *Server) handleCreatePort(w http.ResponseWriter, r *http.Request, u *mod
 	if protocol == "UDP" {
 		proto = corev1.ProtocolUDP
 	}
-	suffix := strings.ToLower(protocol)
-	svcName := fmt.Sprintf("%s-%s%d", env.PodName, suffix, req.ContainerPort)
+	svcName := kube.CustomPortServiceName(env.PodName, protocol, req.ContainerPort)
 	nodePort, err := s.kube.EnsurePortService(r.Context(), env, svcName, req.ContainerPort, proto)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "创建端口映射失败: "+err.Error())

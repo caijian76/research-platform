@@ -42,7 +42,7 @@
           <div class="panel">
             <div class="toolbar">
               <div class="grow"></div>
-              <el-button type="primary" @click="openAddMember"><el-icon><Plus /></el-icon>&nbsp;添加成员</el-button>
+              <el-button type="primary" @click="openAddMember"><el-icon><Plus /></el-icon>&nbsp;新增成员</el-button>
             </div>
             <el-table :data="members" size="default">
               <el-table-column label="成员" min-width="170">
@@ -106,13 +106,13 @@
       </div>
     </template>
 
-    <el-dialog v-model="memberDialog" :title="editingMember ? '编辑成员' : '添加成员'" width="540px" destroy-on-close>
+    <el-dialog v-model="memberDialog" :title="editingMember ? '编辑成员' : '新增成员'" width="540px" destroy-on-close>
       <el-form :model="memberForm" label-width="105px">
         <el-form-item label="用户名" required>
-          <el-input v-model="memberForm.username" :disabled="!!editingMember" placeholder="已有账号直接填写用户名；新用户将自动创建" />
+          <el-input v-model="memberForm.username" :disabled="!!editingMember" placeholder="输入新用户的用户名" />
         </el-form-item>
-        <el-form-item v-if="!editingMember" label="初始密码">
-          <el-input v-model="memberForm.password" type="password" show-password placeholder="新用户至少 8 位；已有用户留空" />
+        <el-form-item v-if="!editingMember" label="初始密码" required>
+          <el-input v-model="memberForm.password" type="password" show-password placeholder="至少 8 位" />
         </el-form-item>
         <el-form-item label="显示名称">
           <el-input v-model="memberForm.display_name" maxlength="40" :disabled="editingMember?.username === 'admin'" />
@@ -245,6 +245,16 @@ function openEditMember(row) {
 }
 
 async function saveMember() {
+  if (!editingMember.value) {
+    if (!memberForm.username.trim()) {
+      ElMessage.warning('请输入新用户的用户名')
+      return
+    }
+    if ((memberForm.password || '').length < 8) {
+      ElMessage.warning('新用户初始密码长度至少 8 位')
+      return
+    }
+  }
   const payload = {
     role: memberForm.role,
     cpu_milli: Math.round(Number(memberForm.cpu_cores) * 1000),
@@ -271,7 +281,7 @@ async function saveMember() {
         password: memberForm.password,
         display_name: memberForm.display_name
       })
-      ElMessage.success('成员已添加')
+      ElMessage.success('成员已新增')
     }
     memberDialog.value = false
     await load()

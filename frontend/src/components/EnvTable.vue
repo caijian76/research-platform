@@ -115,30 +115,42 @@
           <div class="tpl-section-title">服务与端口</div>
           <div class="tpl-svc">
             <div class="tpl-svc-name">SSH</div>
+            <div class="tpl-svc-port">监听端口：{{ editingRow?.ssh_port || 22 }}</div>
+            <el-switch :model-value="true" disabled size="small" />
             <div class="tpl-svc-fixed">● 提供</div>
             <el-input v-model="form.root_password" type="password" show-password maxlength="64"
               placeholder="root 密码（留空保持原密码）" style="flex: 1" />
           </div>
-          <div class="tpl-svc">
+          <div v-if="editingRow?.template_graphical !== false" class="tpl-svc">
             <div class="tpl-svc-name">noVNC</div>
+            <div class="tpl-svc-port">监听端口：{{ editingRow?.vnc_port || 6901 }}</div>
             <el-switch v-model="form.graphical" size="small" />
             <div class="tpl-svc-state" :style="form.graphical ? '' : 'color:var(--el-text-color-secondary)'">{{ form.graphical ? '● 提供' : '○ 不提供' }}</div>
             <el-input v-if="form.graphical" v-model="form.vnc_password" type="password" show-password maxlength="8"
               placeholder="VNC 密码（留空保持原密码）" style="flex: 1" />
           </div>
-          <div class="tpl-svc">
+          <div v-if="editingRow?.template_coder_enabled !== false" class="tpl-svc">
             <div class="tpl-svc-name">Coder Server</div>
+            <div class="tpl-svc-port">监听端口：{{ editingRow?.coder_port || 6063 }}</div>
             <el-switch v-model="form.coder_enabled" size="small" />
             <div class="tpl-svc-state" :style="form.coder_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.coder_enabled ? '● 提供' : '○ 不提供' }}</div>
             <el-input v-if="form.coder_enabled" v-model="form.coder_password" type="password" show-password maxlength="8"
               placeholder="Coder 密码（留空保持原密码）" style="flex: 1" />
           </div>
-          <div class="tpl-svc">
+          <div v-if="editingRow?.template_jupyter_enabled !== false" class="tpl-svc">
             <div class="tpl-svc-name">Jupyter</div>
+            <div class="tpl-svc-port">监听端口：{{ editingRow?.jupyter_port || 8888 }}</div>
             <el-switch v-model="form.jupyter_enabled" size="small" />
             <div class="tpl-svc-state" :style="form.jupyter_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.jupyter_enabled ? '● 提供' : '○ 不提供' }}</div>
             <el-input v-if="form.jupyter_enabled" v-model="form.jupyter_password" type="password" show-password maxlength="8"
               placeholder="Jupyter 密码（留空保持原密码）" style="flex: 1" />
+          </div>
+          <div class="tpl-custom-row" v-for="s in form.customServices" :key="s.name">
+            <div class="tpl-svc-name">{{ s.name }}</div>
+            <div class="tpl-svc-port">监听端口：{{ s.port }}</div>
+            <el-switch v-model="s.enabled" size="small" />
+            <div class="tpl-svc-state" :style="s.enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ s.enabled ? '● 提供' : '○ 不提供' }}</div>
+            <div class="tpl-custom-desc" :title="s.description">{{ s.description || '—' }}</div>
           </div>
         </div>
       </el-form>
@@ -159,7 +171,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { useAuth } from '@/stores/auth'
-import { cpuCores, memGiB, gi, statusOf, fmtTime } from '@/utils'
+import { SERVICE_PW_RE, cpuCores, memGiB, gi, statusOf, fmtTime } from '@/utils'
 import EnvConnectDialog from './EnvConnectDialog.vue'
 import EnvPortsDialog from './EnvPortsDialog.vue'
 import SnapshotDialog from './SnapshotDialog.vue'
@@ -188,9 +200,8 @@ const form = reactive({
   name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
   root_password: '', graphical: true, vnc_password: '',
   coder_enabled: false, coder_password: '', jupyter_enabled: false, jupyter_password: '',
-  shm_enabled: false, shm_mi: 1024, rootpv: true
+  shm_enabled: false, shm_mi: 1024, rootpv: true, customServices: []
 })
-const SERVICE_PW_RE = /^[A-Za-z0-9]{1,8}$/
 
 const shmMaxMi = computed(() => Math.max(1, Math.floor(Number(form.mem_gib || 0) * 512)))
 watch(() => form.mem_gib, () => {
@@ -278,9 +289,19 @@ async function openEdit(row) {
     jupyter_password: '',
     shm_enabled: !!row.shm_enabled,
     shm_mi: Number(row.shm_mi) || 1024,
-    rootpv: !!row.rootpv
+    rootpv: !!row.rootpv,
+    customServices: (row.services || []).map((s) => ({
+      name: s.name,
+      port: Number(s.port),
+      description: s.description || '',
+      enabled: s.enabled !== false
+    }))
   })
   editDialog.value = true
+}
+
+function collectServices() {
+  return form.customServices.map((s) => ({ name: s.name, enabled: !!s.enabled }))
 }
 
 function onShmToggle(enabled) {
@@ -343,6 +364,7 @@ async function saveEdit() {
       return
     }
   }
+  const services = collectServices()
   saving.value = true
   try {
     await api.patch(`/environments/${row.id}`, {
@@ -358,7 +380,8 @@ async function saveEdit() {
       jupyter_enabled: !!form.jupyter_enabled,
       jupyter_password: form.jupyter_enabled ? form.jupyter_password || undefined : undefined,
       shm_enabled: !!form.shm_enabled,
-      shm_mi: shmMi
+      shm_mi: shmMi,
+      services
     })
     editDialog.value = false
     ElMessage.success('环境配置已更新，启动后生效')
@@ -438,6 +461,13 @@ async function remove(row) {
 .tpl-svc { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
 .tpl-svc-name { width: 110px; font-size: 13px; flex-shrink: 0; }
 .tpl-svc-state, .tpl-svc-fixed { width: 56px; font-size: 12px; color: var(--el-color-primary); flex-shrink: 0; }
+.tpl-sub-title { font-size: 13px; color: var(--el-text-color-primary); margin: 14px 0 6px; }
+.tpl-custom-row { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
+.tpl-custom-row .tpl-svc-name { width: auto; min-width: 110px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-svc-port { width: 104px; font-size: 12px; color: var(--el-text-color-regular); flex-shrink: 0; white-space: nowrap; }
+.tpl-custom-desc { flex: 1; min-width: 0; font-size: 12px; color: var(--el-text-color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-custom-actions { display: flex; align-items: center; gap: 12px; padding-top: 6px; }
+.tpl-svc-empty { font-size: 12px; color: var(--el-text-color-secondary); }
 .tpl-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.6; }
 .tpl-readonly { background: var(--el-fill-color-light); border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 7px 10px; font-size: 13px; color: var(--el-text-color-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .tpl-readonly-note { font-size: 12px; color: var(--el-text-color-placeholder); }

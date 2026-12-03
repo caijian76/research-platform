@@ -40,7 +40,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -80,9 +80,10 @@ async function save() {
 }
 
 onMounted(load)
-onEvent(['settings', 'overview'], () => {
+const offEvents = onEvent(['settings', 'overview'], () => {
   if (!saving.value) load(true).catch(() => {})
 })
+onBeforeUnmount(() => offEvents())
 </script>
 
 <style scoped>

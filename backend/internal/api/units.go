@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -11,6 +12,18 @@ import (
 )
 
 var slugRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+
+// soleUnitAdmin 报告该单位当前是否只剩一名二级管理员；调用方仅对“将被降级/移除的管理员”使用。
+func (s *Server) soleUnitAdmin(ctx context.Context, unitID int64) bool {
+	members, _ := s.db.ListMembers(ctx, unitID)
+	admins := 0
+	for _, m := range members {
+		if m.Role == "unit_admin" {
+			admins++
+		}
+	}
+	return admins <= 1
+}
 
 func (s *Server) handleListUnits(w http.ResponseWriter, r *http.Request, u *models.User) {
 	units, err := s.db.ListUnits(r.Context())
@@ -298,17 +311,19 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request, u *m
 		writeError(w, http.StatusBadRequest, "成员资源上限不能超过单位资源上限")
 		return
 	}
-	user, err := s.db.GetUserByUsername(r.Context(), req.Username)
-	var existingMember *models.Membership
-	var excludeID int64
-	if err == nil {
-		excludeID = user.ID
-		existingMember, _ = s.db.GetMembership(r.Context(), unitID, user.ID)
+	if len(req.Password) < 8 {
+		writeError(w, http.StatusBadRequest, "新用户初始密码长度至少 8 位")
+		return
+	}
+	// 成员管理只允许新增用户，不再支持导入已有账户。
+	if _, err := s.db.GetUserByUsername(r.Context(), req.Username); err == nil {
+		writeError(w, http.StatusBadRequest, "该用户名已存在，成员管理仅支持新增用户")
+		return
 	} else if !errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	allocatedStorage, aErr := s.db.SumMemberStorage(r.Context(), unitID, excludeID)
+	allocatedStorage, aErr := s.db.SumMemberStorage(r.Context(), unitID, 0)
 	if aErr != nil {
 		writeError(w, http.StatusInternalServerError, aErr.Error())
 		return
@@ -317,35 +332,10 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request, u *m
 		writeError(w, http.StatusBadRequest, "成员存储配额合计将超出单位存储上限（存储配额不可超分）")
 		return
 	}
-	if errors.Is(err, db.ErrNotFound) {
-		if len(req.Password) < 8 {
-			writeError(w, http.StatusBadRequest, "新用户初始密码长度至少 8 位")
-			return
-		}
-		user, err = s.db.CreateUser(r.Context(), req.Username, req.Password, req.DisplayName, req.Email, false)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "创建用户失败: "+err.Error())
-			return
-		}
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	user, err := s.db.CreateUser(r.Context(), req.Username, req.Password, req.DisplayName, req.Email, false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "创建用户失败: "+err.Error())
 		return
-	} else if user.Disabled {
-		writeError(w, http.StatusBadRequest, "该用户已被禁用")
-		return
-	}
-	if existingMember != nil && existingMember.Role == "unit_admin" && req.Role != "unit_admin" {
-		members, _ := s.db.ListMembers(r.Context(), unitID)
-		admins := 0
-		for _, x := range members {
-			if x.Role == "unit_admin" {
-				admins++
-			}
-		}
-		if admins <= 1 {
-			writeError(w, http.StatusBadRequest, "单位至少需要保留一名二级管理员")
-			return
-		}
 	}
 	m, err := s.db.UpsertMember(r.Context(), unitID, user.ID, req.Role, req.CPUMilli, req.MemMi, req.StorageGi)
 	if err != nil {
@@ -431,14 +421,7 @@ func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request, u *m
 		return
 	}
 	if m.Role == "unit_admin" && req.Role != "unit_admin" {
-		members, _ := s.db.ListMembers(r.Context(), unitID)
-		admins := 0
-		for _, x := range members {
-			if x.Role == "unit_admin" {
-				admins++
-			}
-		}
-		if admins <= 1 {
+		if s.soleUnitAdmin(r.Context(), unitID) {
 			writeError(w, http.StatusBadRequest, "单位至少需要保留一名二级管理员")
 			return
 		}
@@ -511,14 +494,7 @@ func (s *Server) handleDeleteMember(w http.ResponseWriter, r *http.Request, u *m
 		return
 	}
 	if m.Role == "unit_admin" {
-		members, _ := s.db.ListMembers(r.Context(), unitID)
-		admins := 0
-		for _, x := range members {
-			if x.Role == "unit_admin" {
-				admins++
-			}
-		}
-		if admins <= 1 {
+		if s.soleUnitAdmin(r.Context(), unitID) {
 			writeError(w, http.StatusBadRequest, "单位至少需要保留一名二级管理员")
 			return
 		}

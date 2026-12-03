@@ -8,7 +8,7 @@
           <div class="env">Research Cloud · Container</div>
         </div>
       </div>
-      <el-menu :default-active="activePath" router background-color="transparent" text-color="#cbd5e1">
+      <el-menu :default-active="route.path" router background-color="transparent" text-color="#cbd5e1">
         <el-menu-item index="/">
           <el-icon><DataBoard /></el-icon><span>工作台</span>
         </el-menu-item>
@@ -100,10 +100,6 @@ const titles = {
   password: '修改密码'
 }
 const pageTitle = computed(() => titles[route.name] || '科研云平台(容器版)')
-const activePath = computed(() => {
-  if (route.name === 'unit') return route.path
-  return route.path
-})
 const initial = computed(() => (auth.user?.display_name || auth.user?.username || '?').slice(0, 1).toUpperCase())
 
 function onCommand(cmd) {

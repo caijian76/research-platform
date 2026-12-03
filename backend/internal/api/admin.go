@@ -244,6 +244,15 @@ func (s *Server) handleAdminListTemplates(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, templates)
 }
 
+func (s *Server) handleListTemplateCategories(w http.ResponseWriter, r *http.Request, u *models.User) {
+	categories, err := s.db.ListTemplateCategories(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, categories)
+}
+
 func (s *Server) handleCreateTemplate(w http.ResponseWriter, r *http.Request, u *models.User) {
 	var req models.Template
 	if err := decodeJSON(r, &req); err != nil {
@@ -252,6 +261,15 @@ func (s *Server) handleCreateTemplate(w http.ResponseWriter, r *http.Request, u 
 	}
 	if msg := validateTemplate(req); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	exists, err := s.db.TemplateCategoryExists(r.Context(), req.CategoryID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusBadRequest, "模板类别不存在")
 		return
 	}
 	tpl, err := s.db.CreateTemplate(r.Context(), req)
@@ -284,12 +302,26 @@ func (s *Server) handleUpdateTemplate(w http.ResponseWriter, r *http.Request, u 
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	exists, err := s.db.TemplateCategoryExists(r.Context(), req.CategoryID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusBadRequest, "模板类别不存在")
+		return
+	}
 	if err := s.db.UpdateTemplate(r.Context(), req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.db.Audit(r.Context(), u.ID, u.Username, "update_template", req.Name, "")
-	writeJSON(w, http.StatusOK, req)
+	tpl, err := s.db.GetTemplate(r.Context(), req.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tpl)
 }
 
 func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request, u *models.User) {
@@ -312,6 +344,9 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request, u 
 }
 
 func validateTemplate(t models.Template) string {
+	if t.CategoryID <= 0 {
+		return "请选择模板类别"
+	}
 	if strings.TrimSpace(t.Name) == "" || strings.TrimSpace(t.Image) == "" {
 		return "模板名称和镜像不能为空"
 	}
@@ -327,6 +362,35 @@ func validateTemplate(t models.Template) string {
 	if t.SSHPort <= 0 || t.SSHPort > 65535 || t.VNCPort <= 0 || t.VNCPort > 65535 ||
 		t.CoderPort <= 0 || t.CoderPort > 65535 || t.JupyterPort <= 0 || t.JupyterPort > 65535 {
 		return "端口必须在 1-65535 之间"
+	}
+	if len(t.Services) > 20 {
+		return "自定义服务最多 20 个"
+	}
+	seenName := map[string]bool{}
+	seenPort := map[int32]bool{}
+	for _, svc := range t.Services {
+		name := strings.TrimSpace(svc.Name)
+		if name == "" {
+			return "自定义服务名称不能为空"
+		}
+		if strings.ContainsAny(name, ",\r\n") {
+			return "自定义服务名称不能包含逗号或换行"
+		}
+		if svc.Port <= 0 || svc.Port > 65535 {
+			return "自定义服务端口必须在 1-65535 之间"
+		}
+		if len([]rune(strings.TrimSpace(svc.Description))) > 200 {
+			return "自定义服务描述不能超过 200 个字符"
+		}
+		key := strings.ToLower(name)
+		if seenName[key] {
+			return "自定义服务名称重复：" + name
+		}
+		seenName[key] = true
+		if seenPort[svc.Port] {
+			return fmt.Sprintf("自定义服务端口重复：%d", svc.Port)
+		}
+		seenPort[svc.Port] = true
 	}
 	if !strings.Contains(t.Image, ":") && !strings.Contains(t.Image, "@") {
 		return "镜像建议使用明确的 tag，例如 ubuntu:22.04"

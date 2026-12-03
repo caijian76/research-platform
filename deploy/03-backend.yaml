@@ -19,8 +19,8 @@ spec:
       serviceAccountName: research-platform
       containers:
         - name: server
-          # v0.3.2-local-informer（本地构建 informer 版，私有仓库分发）
-          image: ghcr.io/caijian76/research-platform-backend:0.4.2
+          # dev（本地构建并导入 containerd 的镜像，用于本地部署）
+          image: docker.io/library/research-platform-backend:dev
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:

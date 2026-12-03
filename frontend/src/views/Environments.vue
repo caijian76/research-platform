@@ -27,18 +27,15 @@
             :title="quotaBlocked" />
           <div class="tpl-section-title">基础信息</div>
           <div class="tpl-field tpl-single">
-            <div class="tpl-label">所属单位</div>
-            <el-select v-model="form.unit_id" placeholder="选择单位" style="width: 100%" @change="applyTemplateDefaults">
-              <el-option v-for="u in unitOptions" :key="u.id" :label="u.name" :value="u.id">
-                <span>{{ u.name }}</span>
-                <span class="small muted" style="float: right">CPU {{ cpuCores(u.cpu_milli) }} 核 / 内存 {{ memGiB(u.mem_mi) }} GiB</span>
-              </el-option>
+            <div class="tpl-label">模板类别</div>
+            <el-select v-model="form.category_id" placeholder="选择类别" style="width: 100%" @change="onCategoryChange">
+              <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
             </el-select>
           </div>
           <div class="tpl-field tpl-single">
             <div class="tpl-label">容器模板</div>
             <el-select v-model="form.template_id" placeholder="选择模板" style="width: 100%" @change="onTemplateChange">
-              <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id">
+              <el-option v-for="t in filteredTemplates" :key="t.id" :label="t.name" :value="t.id">
                 <span>{{ t.name }}</span>
                 <span style="float: right">
                   <el-tag v-if="t.rootpv" size="small" type="success" style="margin-left: 4px">持久化</el-tag>
@@ -55,12 +52,6 @@
                   <span>{{ selectedTemplate.description }}</span>
                 </el-tooltip>
                 <span v-else>暂无描述</span>
-              </div>
-              <div style="margin-top: 3px">
-                提供服务：SSH
-                <span v-if="selectedTemplate.graphical !== false"> / noVNC</span>
-                <span v-if="selectedTemplate.coder_enabled !== false"> / Coder</span>
-                <span v-if="selectedTemplate.jupyter_enabled !== false"> / Jupyter</span>
               </div>
             </div>
           </div>
@@ -107,12 +98,15 @@
           <div class="tpl-section-title">服务与端口</div>
           <div class="tpl-svc">
             <div class="tpl-svc-name">SSH</div>
+            <div class="tpl-svc-port">监听端口：{{ selectedTemplate?.ssh_port || 22 }}</div>
+            <el-switch :model-value="true" disabled size="small" />
             <div class="tpl-svc-fixed">● 提供</div>
             <el-input v-model="form.root_password" type="password" show-password maxlength="64"
               placeholder="root 密码（留空自动生成）" style="flex: 1" />
           </div>
           <div v-if="selectedTemplate?.graphical !== false" class="tpl-svc">
             <div class="tpl-svc-name">noVNC</div>
+            <div class="tpl-svc-port">监听端口：{{ selectedTemplate?.vnc_port || 6901 }}</div>
             <el-switch v-model="form.graphical" size="small" />
             <div class="tpl-svc-state" :style="form.graphical ? '' : 'color:var(--el-text-color-secondary)'">{{ form.graphical ? '● 提供' : '○ 不提供' }}</div>
             <el-input v-if="form.graphical" v-model="form.vnc_password" type="password" show-password maxlength="8"
@@ -120,6 +114,7 @@
           </div>
           <div v-if="selectedTemplate?.coder_enabled !== false" class="tpl-svc">
             <div class="tpl-svc-name">Coder Server</div>
+            <div class="tpl-svc-port">监听端口：{{ selectedTemplate?.coder_port || 6063 }}</div>
             <el-switch v-model="form.coder_enabled" size="small" />
             <div class="tpl-svc-state" :style="form.coder_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.coder_enabled ? '● 提供' : '○ 不提供' }}</div>
             <el-input v-if="form.coder_enabled" v-model="form.coder_password" type="password" show-password maxlength="8"
@@ -127,10 +122,18 @@
           </div>
           <div v-if="selectedTemplate?.jupyter_enabled !== false" class="tpl-svc">
             <div class="tpl-svc-name">Jupyter</div>
+            <div class="tpl-svc-port">监听端口：{{ selectedTemplate?.jupyter_port || 8888 }}</div>
             <el-switch v-model="form.jupyter_enabled" size="small" />
             <div class="tpl-svc-state" :style="form.jupyter_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.jupyter_enabled ? '● 提供' : '○ 不提供' }}</div>
             <el-input v-if="form.jupyter_enabled" v-model="form.jupyter_password" type="password" show-password maxlength="8"
               placeholder="Jupyter 密码（留空自动生成）" style="flex: 1" />
+          </div>
+          <div class="tpl-custom-row" v-for="s in form.customServices" :key="s.name">
+            <div class="tpl-svc-name">{{ s.name }}</div>
+            <div class="tpl-svc-port">监听端口：{{ s.port }}</div>
+            <el-switch v-model="s.enabled" size="small" />
+            <div class="tpl-svc-state" :style="s.enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ s.enabled ? '● 提供' : '○ 不提供' }}</div>
+            <div class="tpl-custom-desc" :title="s.description">{{ s.description || '—' }}</div>
           </div>
         </div>
       </el-form>
@@ -148,31 +151,41 @@ import { ElMessage } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
 import { useAuth } from '@/stores/auth'
-import { cpuCores, memGiB, gi } from '@/utils'
+import { SERVICE_PW_RE, cpuCores, memGiB, gi } from '@/utils'
 import EnvTable from '@/components/EnvTable.vue'
 
 const auth = useAuth()
 const envs = ref([])
 const templates = ref([])
+const categories = ref([])
 const units = ref([])
 const memberships = ref([])
 const loading = ref(false)
 const createDialog = ref(false)
 const creating = ref(false)
+let servicesTemplateId = null
 let offEvents = null
 
 const form = reactive({
-  unit_id: null, template_id: null, name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
+  unit_id: null, category_id: null, template_id: null, name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
   root_password: '', graphical: true, vnc_password: '',
   coder_enabled: false, coder_password: '', jupyter_enabled: false, jupyter_password: '',
-  shm_enabled: false, shm_mi: 1024, rootpv: true
+  shm_enabled: false, shm_mi: 1024, rootpv: true, customServices: []
 })
-const SERVICE_PW_RE = /^[A-Za-z0-9]{1,8}$/
 
-// 主机名 = K8s Pod 名称，需符合 DNS-1123 label；后端最长 48（要给 -rootfs / -novnc 等后缀留余量）
+// 主机名 = K8s Pod 名称与 headless Service 名称；非 headless Service 使用 svc-<主机名>-<kind>
 const formRef = ref(null)
 const HOSTNAME_RE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
-const defaultHostnameHint = computed(() => `${(auth.user?.username || 'user').toLowerCase()}-xxxxx`)
+const defaultHostnameHint = computed(() => {
+  let base = (auth.user?.username || 'user').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-+/g, '-')
+  if (!base) base = 'user'
+  let name = `${base}-xxxxx`
+  if (name.startsWith('svc-')) name = `ws-${name.slice(4)}`
+  return name
+})
 const rules = {
   name: [{
     validator: (rule, value, callback) => {
@@ -189,6 +202,10 @@ const rules = {
         callback(new Error('只能使用小写字母、数字和连字符，且需以字母或数字开头结尾'))
         return
       }
+      if (v.startsWith('svc-')) {
+        callback(new Error('主机名称不能以 svc- 开头，该前缀保留给平台服务'))
+        return
+      }
       callback()
     },
     trigger: 'blur'
@@ -200,7 +217,9 @@ watch(() => form.mem_gib, () => {
   if (form.shm_enabled && form.shm_mi > shmMaxMi.value) form.shm_mi = shmMaxMi.value
 })
 
-const unitOptions = computed(() => units.value.map((u) => ({ ...u })))
+const filteredTemplates = computed(() => (
+  form.category_id ? templates.value.filter((t) => t.category_id === form.category_id) : templates.value
+))
 const selectedTemplate = computed(() => templates.value.find((t) => t.id === form.template_id))
 const selectedQuota = computed(() => {
   if (!form.unit_id) return null
@@ -269,7 +288,12 @@ function refreshFromEvent() {
 }
 
 async function loadOptions() {
-  templates.value = await api.get('/templates')
+  const [tpls, cats] = await Promise.all([
+    api.get('/templates'),
+    api.get('/template-categories')
+  ])
+  templates.value = tpls
+  categories.value = cats
   if (auth.isAdmin) {
     units.value = await api.get('/admin/units')
   } else {
@@ -298,12 +322,19 @@ async function openCreate() {
   } catch {
     return
   }
-  if (!unitOptions.value.length) {
+  if (!memberships.value.length) {
     ElMessage.warning('您还没有加入任何单位，请联系管理员')
     return
   }
-  form.unit_id = unitOptions.value[0].id
-  form.template_id = templates.value[0]?.id || null
+  if (memberships.value.length > 1) {
+    ElMessage.warning('您隶属于多个单位，系统无法自动确定所属单位，请联系管理员')
+    return
+  }
+  form.unit_id = memberships.value[0].unit_id
+  const firstCategory = categories.value.find((c) => templates.value.some((t) => t.category_id === c.id))
+    || categories.value[0]
+  form.category_id = firstCategory?.id ?? null
+  form.template_id = templates.value.find((t) => t.category_id === form.category_id)?.id || null
   form.name = ''
   form.cpu_cores = 2
   form.mem_gib = 4
@@ -318,8 +349,15 @@ async function openCreate() {
   form.shm_enabled = false
   form.shm_mi = 1024
   form.rootpv = true
+  form.customServices = []
+  servicesTemplateId = null
   applyTemplateDefaults()
   createDialog.value = true
+}
+
+function onCategoryChange() {
+  form.template_id = filteredTemplates.value[0]?.id || null
+  applyTemplateDefaults()
 }
 
 function onTemplateChange() {
@@ -334,7 +372,11 @@ function onShmToggle(enabled) {
 
 function applyTemplateDefaults() {
   const t = selectedTemplate.value
-  if (!t) return
+  if (!t) {
+    form.customServices = []
+    servicesTemplateId = null
+    return
+  }
   if (form.rootpv && !t.rootpv) form.rootpv = false
   if (!form.rootpv && !t.ephemeral) form.rootpv = true
   form.cpu_cores = Math.max(0.1, Number(t.cpu_milli) / 1000)
@@ -347,6 +389,20 @@ function applyTemplateDefaults() {
   if (!form.graphical) form.vnc_password = ''
   if (!form.coder_enabled) form.coder_password = ''
   if (!form.jupyter_enabled) form.jupyter_password = ''
+  // 模板自定义服务在此只能选择是否使用；仅在更换模板时重新初始化，避免切换其它选项时丢失开关状态。
+  if (servicesTemplateId !== t.id) {
+    servicesTemplateId = t.id
+    form.customServices = (t.services || []).map((s) => ({
+      name: s.name,
+      port: Number(s.port),
+      description: s.description || '',
+      enabled: true
+    }))
+  }
+}
+
+function collectServices() {
+  return form.customServices.map((s) => ({ name: s.name, enabled: !!s.enabled }))
 }
 
 async function create() {
@@ -357,8 +413,8 @@ async function create() {
       return
     }
   }
-  if (!form.unit_id || !form.template_id) {
-    ElMessage.warning('请选择单位和模板')
+  if (!form.unit_id || !form.category_id || !form.template_id) {
+    ElMessage.warning('请选择模板类别和模板')
     return
   }
   if (form.root_password && (form.root_password.length < 6 || form.root_password.length > 64)) {
@@ -420,6 +476,7 @@ async function create() {
       return
     }
   }
+  const services = collectServices()
   creating.value = true
   try {
     await api.post('/environments', {
@@ -438,7 +495,8 @@ async function create() {
       shm_mi: shmMi,
       unit_id: form.unit_id,
       template_id: form.template_id,
-      rootpv: rootPV
+      rootpv: rootPV,
+      services
     })
     createDialog.value = false
     ElMessage.success('环境已创建，尚未启动；请在列表中点击「启动」后连接')
@@ -486,6 +544,13 @@ onBeforeUnmount(() => { if (offEvents) offEvents() })
 .tpl-svc { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
 .tpl-svc-name { width: 110px; font-size: 13px; flex-shrink: 0; }
 .tpl-svc-state, .tpl-svc-fixed { width: 56px; font-size: 12px; color: var(--el-color-primary); flex-shrink: 0; }
+.tpl-sub-title { font-size: 13px; color: var(--el-text-color-primary); margin: 14px 0 6px; }
+.tpl-custom-row { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
+.tpl-custom-row .tpl-svc-name { width: auto; min-width: 110px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-svc-port { width: 104px; font-size: 12px; color: var(--el-text-color-regular); flex-shrink: 0; white-space: nowrap; }
+.tpl-custom-desc { flex: 1; min-width: 0; font-size: 12px; color: var(--el-text-color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-custom-actions { display: flex; align-items: center; gap: 12px; padding-top: 6px; }
+.tpl-svc-empty { font-size: 12px; color: var(--el-text-color-secondary); }
 .tpl-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.6; }
 .tpl-hint .template-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-word; }
 .hint-warn { color: #e6a23c; }

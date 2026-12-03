@@ -7,15 +7,15 @@ import (
 )
 
 type Config struct {
-	ListenAddr       string
-	DatabaseURL      string
-	JWTSecret        string
-	SecretKey        string
-	PublicHost       string
-	UnitNSPrefix     string
-	StorageClass     string
-	AdminUsername    string
-	AdminPassword    string
+	ListenAddr        string
+	DatabaseURL       string
+	JWTSecret         string
+	SecretKey         string
+	PublicHost        string
+	UnitNSPrefix      string
+	StorageClass      string
+	AdminUsername     string
+	AdminPassword     string
 	SeedTemplateImage string
 	PlatformStorageGi int64
 }
@@ -42,7 +42,7 @@ func Load() Config {
 		StorageClass:      getenv("STORAGE_CLASS", "rook-ceph-block"),
 		AdminUsername:     getenv("ADMIN_USERNAME", "admin"),
 		AdminPassword:     getenv("ADMIN_PASSWORD", "Admin@12345"),
-		SeedTemplateImage: getenv("SEED_TEMPLATE_IMAGE", "registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.0"),
+		SeedTemplateImage: getenv("SEED_TEMPLATE_IMAGE", "registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.1"),
 		PlatformStorageGi: storageGi,
 	}
 }

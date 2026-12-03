@@ -77,7 +77,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -276,7 +276,8 @@ async function cleanup() {
 }
 
 onMounted(load)
-onEvent('audit', () => load(true).catch(() => {}))
+const offEvents = onEvent('audit', () => load(true).catch(() => {}))
+onBeforeUnmount(() => offEvents())
 </script>
 
 <style scoped>

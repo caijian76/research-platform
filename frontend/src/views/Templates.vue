@@ -9,10 +9,21 @@
     </div>
 
     <div class="panel">
-      <el-table :data="templates" v-loading="loading">
+      <div class="tpl-filter">
+        <el-radio-group v-model="categoryFilter" size="small">
+          <el-radio-button :value="0">全部</el-radio-button>
+          <el-radio-button v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</el-radio-button>
+        </el-radio-group>
+      </div>
+      <el-table :data="filteredTemplates" v-loading="loading">
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="类别" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" type="info">{{ row.category_name }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="模板" min-width="220">
@@ -41,6 +52,14 @@
             <el-tag v-if="row.graphical !== false" size="small" type="success" style="margin-left: 4px">noVNC</el-tag>
             <el-tag v-if="row.coder_enabled !== false" size="small" type="success" style="margin-left: 4px">Coder</el-tag>
             <el-tag v-if="row.jupyter_enabled !== false" size="small" type="success" style="margin-left: 4px">Jupyter</el-tag>
+            <el-tag
+              v-for="s in (row.services || [])"
+              :key="s.id || s.name"
+              size="small"
+              type="warning"
+              style="margin-left: 4px"
+              :title="`${s.name}:${s.port}`"
+            >{{ s.name }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
@@ -50,12 +69,18 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!loading && !templates.length" description="暂无模板" />
+      <el-empty v-if="!loading && !filteredTemplates.length" description="暂无模板" />
     </div>
 
     <el-dialog v-model="dialog" :title="editing ? '编辑模板' : '新建模板'" width="680px" destroy-on-close>
       <div class="tpl-form">
         <div class="tpl-section-title">基础信息</div>
+        <div class="tpl-field tpl-single">
+          <div class="tpl-label">模板类别</div>
+          <el-select v-model="form.category_id" placeholder="选择类别" style="width: 100%">
+            <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
+          </el-select>
+        </div>
         <div class="tpl-field tpl-single">
           <div class="tpl-label">模板名称</div>
           <el-input v-model="form.name" maxlength="60" placeholder="例如 Ubuntu 24 科研桌面" />
@@ -86,14 +111,25 @@
         <div class="tpl-section-title">服务与端口</div>
         <div class="tpl-svc">
           <div class="tpl-svc-name">SSH</div>
-          <div class="tpl-svc-fixed">● 提供</div>
-          <el-input-number :model-value="22" disabled size="small" controls-position="right" style="width:110px" />
+          <el-tag size="small" type="success">必选</el-tag>
+          <el-input-number v-model="form.ssh_port" :min="1" :max="65535" size="small" controls-position="right" style="width:110px" />
         </div>
-        <div class="tpl-svc" v-for="svc in serviceRows" :key="svc.key">
+        <div class="tpl-svc" v-for="svc in fixedServices" :key="svc.key">
           <div class="tpl-svc-name">{{ svc.label }}</div>
           <el-switch v-model="form[svc.key]" size="small" />
-          <div class="tpl-svc-state">{{ form[svc.key] ? '● 提供' : '○ 不提供' }}</div>
+          <div class="tpl-svc-state">{{ form[svc.key] ? '● 开启' : '○ 关闭' }}</div>
           <el-input-number v-if="form[svc.key]" v-model="form[svc.portKey]" :min="1" :max="65535" size="small" controls-position="right" style="width:110px" />
+        </div>
+        <div class="tpl-sub-title">自定义服务</div>
+        <div class="tpl-custom-row" v-for="(s, i) in form.customServices" :key="i">
+          <el-input v-model="s.name" placeholder="服务名称" maxlength="40" size="small" style="width:180px" />
+          <el-input-number v-model="s.port" :min="1" :max="65535" size="small" controls-position="right" style="width:110px" />
+          <el-input v-model="s.description" placeholder="服务说明（可选）" maxlength="200" size="small" style="flex:1; min-width:160px" />
+          <el-button link type="danger" size="small" @click="removeCustomService(i)">删除</el-button>
+        </div>
+        <div class="tpl-custom-actions">
+          <el-button size="small" plain @click="addCustomService"><el-icon><Plus /></el-icon>&nbsp;添加自定义服务</el-button>
+          <span class="tpl-svc-empty">服务名称与容器端口，最多 20 个</span>
         </div>
         <div class="tpl-section-title">状态</div>
         <div class="tpl-svc">
@@ -111,33 +147,52 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
 import { cpuCores, memGiB, gi } from '@/utils'
 
 const templates = ref([])
+const categories = ref([])
+const categoryFilter = ref(0)
 const loading = ref(false)
 const dialog = ref(false)
 const editing = ref(null)
 const saving = ref(false)
 const form = reactive({
-  name: '', description: '', image: 'research-workspace:22.04',
+  category_id: null, name: '', description: '', image: 'research-workspace:22.04',
   cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888,
-  graphical: true, coder_enabled: true, jupyter_enabled: true, enabled: true
+  graphical: false, coder_enabled: false, jupyter_enabled: false, enabled: true,
+  customServices: []
 })
-const serviceRows = [
+const filteredTemplates = computed(() => (
+  categoryFilter.value ? templates.value.filter((t) => t.category_id === categoryFilter.value) : templates.value
+))
+const fixedServices = [
   { key: 'graphical', portKey: 'vnc_port', label: 'noVNC' },
   { key: 'coder_enabled', portKey: 'coder_port', label: 'Coder Server' },
   { key: 'jupyter_enabled', portKey: 'jupyter_port', label: 'Jupyter' }
 ]
 
+function addCustomService() {
+  form.customServices.push({ name: '', port: 8080, description: '' })
+}
+
+function removeCustomService(i) {
+  form.customServices.splice(i, 1)
+}
+
 
 async function load(silent = false) {
   if (!silent) loading.value = true
   try {
-    templates.value = await api.get('/admin/templates')
+    const [tpls, cats] = await Promise.all([
+      api.get('/admin/templates'),
+      api.get('/template-categories')
+    ])
+    templates.value = tpls
+    categories.value = cats
   } finally {
     if (!silent) loading.value = false
   }
@@ -146,9 +201,11 @@ async function load(silent = false) {
 function openCreate() {
   editing.value = null
   Object.assign(form, {
+    category_id: categories.value[0]?.id ?? null,
     name: '', description: '', image: 'research-workspace:22.04',
     cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888,
-    graphical: true, coder_enabled: true, jupyter_enabled: true, enabled: true
+    graphical: false, coder_enabled: false, jupyter_enabled: false, enabled: true,
+    customServices: []
   })
   dialog.value = true
 }
@@ -156,6 +213,7 @@ function openCreate() {
 function openEdit(row) {
   editing.value = row
   Object.assign(form, {
+    category_id: row.category_id,
     name: row.name,
     description: row.description,
     image: row.image,
@@ -169,17 +227,54 @@ function openEdit(row) {
     graphical: row.graphical !== false,
     coder_enabled: row.coder_enabled !== false,
     jupyter_enabled: row.jupyter_enabled !== false,
-    enabled: row.enabled
+    enabled: row.enabled,
+    customServices: (row.services || []).map((s) => ({ name: s.name, port: Number(s.port), description: s.description || '' }))
   })
   dialog.value = true
 }
 
 async function save() {
+  if (!form.category_id) {
+    ElMessage.warning('请选择模板类别')
+    return
+  }
   if (Number(form.storage_gib) <= 0) {
     ElMessage.warning('推荐最小存储必须大于 0')
     return
   }
+  const services = []
+  const seenNames = new Set()
+  const seenPorts = new Set()
+  for (const s of form.customServices) {
+    const name = (s.name || '').trim()
+    if (!name) {
+      ElMessage.warning('自定义服务名称不能为空')
+      return
+    }
+    if (/[,\r\n]/.test(name)) {
+      ElMessage.warning(`自定义服务名称不能包含逗号或换行：${name}`)
+      return
+    }
+    const port = Number(s.port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      ElMessage.warning(`自定义服务「${name}」端口需在 1-65535 之间`)
+      return
+    }
+    const key = name.toLowerCase()
+    if (seenNames.has(key)) {
+      ElMessage.warning(`自定义服务名称重复：${name}`)
+      return
+    }
+    if (seenPorts.has(port)) {
+      ElMessage.warning(`自定义服务端口重复：${port}`)
+      return
+    }
+    seenNames.add(key)
+    seenPorts.add(port)
+    services.push({ name, port, description: (s.description || '').trim() })
+  }
   const payload = {
+    category_id: form.category_id,
     name: form.name,
     description: form.description,
     image: form.image,
@@ -195,7 +290,8 @@ async function save() {
     graphical: !!form.graphical,
     coder_enabled: !!form.coder_enabled,
     jupyter_enabled: !!form.jupyter_enabled,
-    enabled: form.enabled
+    enabled: form.enabled,
+    services
   }
   if (!payload.name || !payload.image) {
     ElMessage.warning('请填写模板名称和镜像')
@@ -228,10 +324,12 @@ async function remove(row) {
 }
 
 onMounted(load)
-onEvent('templates', () => load(true).catch(() => {}))
+const offEvents = onEvent('templates', () => load(true).catch(() => {}))
+onBeforeUnmount(() => offEvents())
 </script>
 
 <style scoped>
+.tpl-filter { margin-bottom: 12px; }
 .unit { margin-left: 8px; color: #6b7280; font-size: 13px; }
 .desc-cell {
   white-space: pre-line; line-height: 1.5; word-break: break-word; cursor: help;
@@ -247,6 +345,9 @@ onEvent('templates', () => load(true).catch(() => {}))
 .tpl-section-title { font-size: 13px; font-weight: 500; color: var(--el-text-color-primary); border-top: 1px solid var(--el-border-color-lighter); padding-top: 12px; margin: 8px 0 12px; }
 .tpl-svc { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
 .tpl-svc-name { width: 110px; font-size: 13px; }
-.tpl-svc-fixed { width: 44px; font-size: 12px; color: var(--el-color-primary); }
 .tpl-svc-state { width: 52px; font-size: 12px; color: var(--el-color-primary); }
+.tpl-sub-title { font-size: 13px; color: var(--el-text-color-primary); margin: 14px 0 6px; }
+.tpl-custom-row { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
+.tpl-custom-actions { display: flex; align-items: center; gap: 12px; padding-top: 6px; }
+.tpl-svc-empty { font-size: 12px; color: var(--el-text-color-secondary); }
 </style>

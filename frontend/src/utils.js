@@ -2,6 +2,9 @@ export const cpuCores = (milli) => (Number(milli || 0) / 1000).toFixed(milli % 1
 export const memGiB = (mi) => (Number(mi || 0) / 1024).toFixed(1)
 export const gi = (v) => Number(v || 0).toFixed(0)
 
+// Coder Server / Jupyter 密码规则：1-8 位字母或数字（与后端 validServicePassword 保持一致）。
+export const SERVICE_PW_RE = /^[A-Za-z0-9]{1,8}$/
+
 export function pct(used, limit) {
   if (!limit || limit <= 0) return 0
   return Math.min(100, Math.round((Number(used || 0) / Number(limit)) * 100))

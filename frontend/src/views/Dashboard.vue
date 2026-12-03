@@ -165,7 +165,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import api from '@/api'
 import { onEvent } from '@/ws'
 import { useAuth } from '@/stores/auth'
@@ -192,7 +192,8 @@ async function load(silent = false) {
   }
 }
 onMounted(load)
-onEvent(['overview', 'environments', 'env', 'unit', 'units'], () => load(true).catch(() => {}))
+const offEvents = onEvent(['overview', 'environments', 'env', 'unit', 'units'], () => load(true).catch(() => {}))
+onBeforeUnmount(() => offEvents())
 </script>
 
 <style scoped>

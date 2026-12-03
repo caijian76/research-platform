@@ -79,7 +79,7 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -127,9 +127,10 @@ async function load(silent = false) {
 
 // 快照状态变化（创建完成/失败/删除）由后端 WebSocket 信号推送，
 // 弹窗打开时收到信号即静默刷新，不再用 4 秒轮询。
-onEvent('snapshots', () => {
+const offEvents = onEvent('snapshots', () => {
   if (props.modelValue) load(true).catch(() => {})
 })
+onBeforeUnmount(() => offEvents())
 
 function applyOpen(open) {
   if (!open) {

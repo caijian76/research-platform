@@ -23,9 +23,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/informers"
-	listersv1 "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
+	listersv1 "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
@@ -56,11 +56,11 @@ type Client struct {
 	podLister    listersv1.PodLister
 	podInformer  cache.SharedIndexInformer
 	// Pod 状态变更通知：informer 事件节流后回调上层（由上层广播 WebSocket 信号）。
-	changeMu      sync.Mutex
-	onPodChange   func()
-	changeSynced  atomic.Bool
-	lastChangeAt  time.Time
-	changeTimer   *time.Timer
+	changeMu     sync.Mutex
+	onPodChange  func()
+	changeSynced atomic.Bool
+	lastChangeAt time.Time
+	changeTimer  *time.Timer
 }
 
 // SetPodChangeHandler 设置 Pod 状态变更回调。上层据此广播 environments 信号，
@@ -414,6 +414,25 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 		envVars = append(envVars, corev1.EnvVar{Name: "JUPYTER_PW", Value: jupyterPassword})
 		ports = append(ports, corev1.ContainerPort{Name: "jupyter", ContainerPort: e.JupyterPort, Protocol: corev1.ProtocolTCP})
 	}
+	seenServices := map[string]bool{}
+	for _, token := range strings.Split(services, ",") {
+		seenServices[strings.ToLower(token)] = true
+	}
+	for _, svc := range e.Services {
+		if !svc.Enabled {
+			continue
+		}
+		name := strings.TrimSpace(svc.Name)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seenServices[key] {
+			continue
+		}
+		seenServices[key] = true
+		services += "," + name
+	}
 	envVars = append(envVars,
 		corev1.EnvVar{Name: "SERVICES", Value: services},
 		corev1.EnvVar{Name: "WORKSPACE_NAME", Value: e.Name},
@@ -456,11 +475,9 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 	return pod
 }
 
-// EnvironmentNameTaken 检查命名空间里是否已有同名 Pod、RootPV 的 PVC 或 Service。
-// 用于在创建环境前拦下「主机名在集群中已被占用」的情况，避免直接抛 AlreadyExists。
-//
-// Service 也要查：主机名同时是 headless Service 的名字，而其他环境会派生
-// <名>-ssh / <名>-novnc，用户完全可以用「别人的服务名」当主机名。
+// EnvironmentNameTaken 检查命名空间里是否已有同名 Pod、RootPV 的 PVC 或 headless Service。
+// 非 headless Service 使用 svc-<主机名>-<kind> 命名，主机名禁止 svc- 前缀后
+// 不会与其他环境派生出的 Service 撞名，这里无需再扫描派生 Service。
 func (c *Client) EnvironmentNameTaken(ctx context.Context, namespace, podName string) (bool, error) {
 	if _, err := c.podFromCache(namespace, podName); err == nil {
 		return true, nil
@@ -472,14 +489,16 @@ func (c *Client) EnvironmentNameTaken(ctx context.Context, namespace, podName st
 	} else if !apierrors.IsNotFound(err) {
 		return false, err
 	}
-	for _, svcName := range []string{podName, podName + "-ssh", podName + "-novnc"} {
-		if _, err := c.cs.CoreV1().Services(namespace).Get(ctx, svcName, metav1.GetOptions{}); err == nil {
-			return true, nil
-		} else if !apierrors.IsNotFound(err) {
-			return false, err
-		}
+	if _, err := c.cs.CoreV1().Services(namespace).Get(ctx, HeadlessServiceName(podName), metav1.GetOptions{}); err == nil {
+		return true, nil
+	} else if !apierrors.IsNotFound(err) {
+		return false, err
 	}
 	return false, nil
+}
+
+func ownedByEnvironment(svc *corev1.Service, e *models.Environment) bool {
+	return svc.Labels[PlatformLabel] == "true" && svc.Labels[EnvLabel] == e.PodName
 }
 
 // CreateEnvironment provisions the persistent volume for a new environment.
@@ -507,10 +526,13 @@ func (c *Client) CreateEnvironment(ctx context.Context, e *models.Environment, s
 	return 0, 0, nil
 }
 
-func (c *Client) ensureService(ctx context.Context, e *models.Environment, name string, targetPort, port int32) (*corev1.Service, error) {
-	svcName := e.PodName + "-" + name
+func (c *Client) ensureService(ctx context.Context, e *models.Environment, kind string, targetPort, port int32) (*corev1.Service, error) {
+	svcName := ServiceName(e.PodName, kind)
 	existing, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, svcName, metav1.GetOptions{})
 	if err == nil {
+		if !ownedByEnvironment(existing, e) {
+			return nil, fmt.Errorf("service %s 已存在但不属于环境 %s，请清理后重试", svcName, e.PodName)
+		}
 		return existing, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -526,7 +548,7 @@ func (c *Client) ensureService(ctx context.Context, e *models.Environment, name 
 			Type:     corev1.ServiceTypeNodePort,
 			Selector: map[string]string{EnvLabel: e.PodName},
 			Ports: []corev1.ServicePort{{
-				Name:       name,
+				Name:       kind,
 				Port:       port,
 				TargetPort: intstr.FromInt32(targetPort),
 				Protocol:   corev1.ProtocolTCP,
@@ -546,14 +568,18 @@ func (c *Client) ensureService(ctx context.Context, e *models.Environment, name 
 // PublishNotReadyAddresses 必须开：否则环境刚启动、readiness 未通过的几十秒内
 // 该 Pod 不在 endpoints 里，其他环境会解析失败，看起来像环境有问题。
 func (c *Client) ensureHeadlessService(ctx context.Context, e *models.Environment) error {
-	if _, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{}); err == nil {
+	svcName := HeadlessServiceName(e.PodName)
+	if existing, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, svcName, metav1.GetOptions{}); err == nil {
+		if !ownedByEnvironment(existing, e) {
+			return fmt.Errorf("headless service %s 已存在但不属于环境 %s，请清理后重试", svcName, e.PodName)
+		}
 		return nil
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      e.PodName,
+			Name:      svcName,
 			Namespace: e.Namespace,
 			Labels: map[string]string{
 				EnvLabel:      e.PodName,
@@ -581,31 +607,31 @@ func (c *Client) EnsureServicesAndPod(ctx context.Context, e *models.Environment
 	if err := c.ensureHeadlessService(ctx, e); err != nil {
 		return err
 	}
-	sshSvc, err := c.ensureService(ctx, e, "ssh", e.SSHPort, 22)
+	sshSvc, err := c.ensureService(ctx, e, ServiceKindSSH, e.SSHPort, 22)
 	if err != nil {
 		return err
 	}
 	var vncSvc, coderSvc, jupyterSvc *corev1.Service
 	if e.Graphical {
-		vncSvc, err = c.ensureService(ctx, e, "novnc", e.VNCPort, 6080)
+		vncSvc, err = c.ensureService(ctx, e, ServiceKindVNC, e.VNCPort, 6080)
 		if err != nil {
 			return err
 		}
 	}
 	if e.CoderEnabled && e.CoderPort > 0 {
-		coderSvc, err = c.ensureService(ctx, e, "coder", e.CoderPort, e.CoderPort)
+		coderSvc, err = c.ensureService(ctx, e, ServiceKindCoder, e.CoderPort, e.CoderPort)
 		if err != nil {
 			return err
 		}
-	} else if err := c.DeleteService(ctx, e.Namespace, e.PodName+"-coder"); err != nil {
+	} else if err := c.DeleteService(ctx, e.Namespace, CoderServiceName(e.PodName)); err != nil {
 		return err
 	}
 	if e.JupyterEnabled && e.JupyterPort > 0 {
-		jupyterSvc, err = c.ensureService(ctx, e, "jupyter", e.JupyterPort, e.JupyterPort)
+		jupyterSvc, err = c.ensureService(ctx, e, ServiceKindJupyter, e.JupyterPort, e.JupyterPort)
 		if err != nil {
 			return err
 		}
-	} else if err := c.DeleteService(ctx, e.Namespace, e.PodName+"-jupyter"); err != nil {
+	} else if err := c.DeleteService(ctx, e.Namespace, JupyterServiceName(e.PodName)); err != nil {
 		return err
 	}
 	nodePort := func(svc *corev1.Service) int32 {
@@ -637,6 +663,9 @@ func (c *Client) EnsureServicesAndPod(ctx context.Context, e *models.Environment
 func (c *Client) EnsurePortService(ctx context.Context, e *models.Environment, svcName string, containerPort int32, protocol corev1.Protocol) (int32, error) {
 	existing, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, svcName, metav1.GetOptions{})
 	if err == nil {
+		if !ownedByEnvironment(existing, e) {
+			return 0, fmt.Errorf("service %s 已存在但不属于环境 %s，请清理后重试", svcName, e.PodName)
+		}
 		for _, p := range existing.Spec.Ports {
 			if p.NodePort > 0 {
 				return p.NodePort, nil
@@ -770,8 +799,14 @@ func (c *Client) DeleteEnvironmentResources(ctx context.Context, e *models.Envir
 	if err := c.cs.CoreV1().Pods(e.Namespace).Delete(ctx, e.PodName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		errs = append(errs, "pod: "+err.Error())
 	}
-	// e.PodName 是 headless Service（主机名解析），另外两个是 NodePort。
-	for _, name := range []string{e.PodName, e.PodName + "-ssh", e.PodName + "-novnc", e.PodName + "-coder", e.PodName + "-jupyter"} {
+	// headless Service 与主机名同名；其余平台 Service 使用 svc-<主机名>-<kind>。
+	for _, name := range []string{
+		HeadlessServiceName(e.PodName),
+		SSHServiceName(e.PodName),
+		VNCServiceName(e.PodName),
+		CoderServiceName(e.PodName),
+		JupyterServiceName(e.PodName),
+	} {
 		if err := c.cs.CoreV1().Services(e.Namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			errs = append(errs, "service "+name+": "+err.Error())
 		}
@@ -1162,15 +1197,15 @@ func (c *Client) SyncEnvironment(ctx context.Context, e *models.Environment) (st
 				}
 			}
 		}
-		refresh(e.PodName+"-ssh", &e.NodePortSSH)
+		refresh(SSHServiceName(e.PodName), &e.NodePortSSH)
 		if e.Graphical {
-			refresh(e.PodName+"-novnc", &e.NodePortVNC)
+			refresh(VNCServiceName(e.PodName), &e.NodePortVNC)
 		}
 		if e.CoderEnabled {
-			refresh(e.PodName+"-coder", &e.NodePortCoder)
+			refresh(CoderServiceName(e.PodName), &e.NodePortCoder)
 		}
 		if e.JupyterEnabled {
-			refresh(e.PodName+"-jupyter", &e.NodePortJupyter)
+			refresh(JupyterServiceName(e.PodName), &e.NodePortJupyter)
 		}
 	}
 	return status, msg

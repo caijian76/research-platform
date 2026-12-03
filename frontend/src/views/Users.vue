@@ -109,7 +109,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -234,8 +234,9 @@ onMounted(() => {
   load()
   loadUnits().catch(() => {})
 })
-onEvent(['users', 'units', 'unit', 'overview'], () => {
+const offEvents = onEvent(['users', 'units', 'unit', 'overview'], () => {
   load(true).catch(() => {})
   loadUnits().catch(() => {})
 })
+onBeforeUnmount(() => offEvents())
 </script>

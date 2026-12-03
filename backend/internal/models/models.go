@@ -57,25 +57,51 @@ type Membership struct {
 	EnvCount      int       `json:"env_count,omitempty"`
 }
 
+type TemplateCategory struct {
+	ID   int64  `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+	Sort int    `json:"sort"`
+}
+
+type TemplateService struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Port        int32  `json:"port"`
+	Description string `json:"description"`
+}
+
 type Template struct {
-	ID             int64     `json:"id"`
-	Name           string    `json:"name"`
-	Description    string    `json:"description"`
-	Image          string    `json:"image"`
-	RootPV         bool      `json:"rootpv"`
-	Ephemeral      bool      `json:"ephemeral"`
-	CPUMilli       int64     `json:"cpu_milli"`
-	MemMi          int64     `json:"mem_mi"`
-	StorageGi      int64     `json:"storage_gi"`
-	SSHPort        int32     `json:"ssh_port"`
-	VNCPort        int32     `json:"vnc_port"`
-	CoderPort      int32     `json:"coder_port"`
-	JupyterPort    int32     `json:"jupyter_port"`
-	Graphical      bool      `json:"graphical"`
-	CoderEnabled   bool      `json:"coder_enabled"`
-	JupyterEnabled bool      `json:"jupyter_enabled"`
-	Enabled        bool      `json:"enabled"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID             int64             `json:"id"`
+	CategoryID     int64             `json:"category_id"`
+	CategoryCode   string            `json:"category_code"`
+	CategoryName   string            `json:"category_name"`
+	Name           string            `json:"name"`
+	Description    string            `json:"description"`
+	Image          string            `json:"image"`
+	RootPV         bool              `json:"rootpv"`
+	Ephemeral      bool              `json:"ephemeral"`
+	CPUMilli       int64             `json:"cpu_milli"`
+	MemMi          int64             `json:"mem_mi"`
+	StorageGi      int64             `json:"storage_gi"`
+	SSHPort        int32             `json:"ssh_port"`
+	VNCPort        int32             `json:"vnc_port"`
+	CoderPort      int32             `json:"coder_port"`
+	JupyterPort    int32             `json:"jupyter_port"`
+	Graphical      bool              `json:"graphical"`
+	CoderEnabled   bool              `json:"coder_enabled"`
+	JupyterEnabled bool              `json:"jupyter_enabled"`
+	Enabled        bool              `json:"enabled"`
+	Services       []TemplateService `json:"services"`
+	CreatedAt      time.Time         `json:"created_at"`
+}
+
+type EnvService struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Port        int32  `json:"port"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
 }
 
 type Environment struct {
@@ -123,6 +149,10 @@ type Environment struct {
 	UnitSlug           string        `json:"unit_slug,omitempty"`
 	Username           string        `json:"username,omitempty"`
 	TemplateName       string        `json:"template_name,omitempty"`
+	TemplateGraphical  *bool         `json:"template_graphical"`
+	TemplateCoder      *bool         `json:"template_coder_enabled"`
+	TemplateJupyter    *bool         `json:"template_jupyter_enabled"`
+	Services           []EnvService  `json:"services"`
 	Ports              []PortMapping `json:"ports,omitempty"`
 }
 

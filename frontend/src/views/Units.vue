@@ -102,7 +102,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -211,7 +211,8 @@ async function remove(row) {
 }
 
 onMounted(load)
-onEvent(['units', 'unit', 'overview', 'settings'], () => load(true).catch(() => {}))
+const offEvents = onEvent(['units', 'unit', 'overview', 'settings'], () => load(true).catch(() => {}))
+onBeforeUnmount(() => offEvents())
 </script>
 
 <style scoped>

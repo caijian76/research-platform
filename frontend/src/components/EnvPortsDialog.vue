@@ -90,7 +90,7 @@
 </template>
 
 <script setup>
-import { reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -124,9 +124,10 @@ async function load(silent = false) {
 }
 
 // 端口变更由 WebSocket 信号驱动；仅弹窗打开时静默刷新。
-onEvent('ports', () => {
+const offEvents = onEvent('ports', () => {
   if (props.modelValue) load(true).catch(() => {})
 })
+onBeforeUnmount(() => offEvents())
 
 function openAdd() {
   if (!data.value.can_add) {

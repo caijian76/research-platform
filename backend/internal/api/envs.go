@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"research-platform/backend/internal/auth"
+	"research-platform/backend/internal/kube"
 	"research-platform/backend/internal/models"
 )
 
@@ -69,6 +70,98 @@ func portAddress(host string, port int32) string {
 		return ""
 	}
 	return fmt.Sprintf("%s:%d", host, port)
+}
+
+// envServiceInput 是环境创建/编辑时对自定义服务的选择项。
+// 只有服务名称与启用状态生效；端口和描述始终以环境（创建时即模板）中的数据为准。
+type envServiceInput struct {
+	Name    string `json:"name"`
+	Enabled *bool  `json:"enabled"`
+}
+
+// buildEnvServicesFromTemplate 以模板自定义服务为基准生成环境服务快照。
+// sel 为 nil 时全部启用；否则按名称匹配，未列出的服务视为不使用，未知名称报错。
+func buildEnvServicesFromTemplate(tpl *models.Template, sel *[]envServiceInput) ([]models.EnvService, string) {
+	if sel == nil {
+		out := make([]models.EnvService, 0, len(tpl.Services))
+		for _, ts := range tpl.Services {
+			out = append(out, models.EnvService{Name: ts.Name, Port: ts.Port, Description: ts.Description, Enabled: true})
+		}
+		return out, ""
+	}
+	enabledBy := map[string]bool{}
+	for _, s := range *sel {
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			return nil, "自定义服务名称不能为空"
+		}
+		key := strings.ToLower(name)
+		if _, dup := enabledBy[key]; dup {
+			return nil, "自定义服务名称重复：" + name
+		}
+		enabled := true
+		if s.Enabled != nil {
+			enabled = *s.Enabled
+		}
+		enabledBy[key] = enabled
+	}
+	known := map[string]bool{}
+	for _, ts := range tpl.Services {
+		known[strings.ToLower(ts.Name)] = true
+	}
+	for key := range enabledBy {
+		if !known[key] {
+			return nil, "自定义服务未在模板中定义：" + key
+		}
+	}
+	out := make([]models.EnvService, 0, len(tpl.Services))
+	for _, ts := range tpl.Services {
+		enabled := enabledBy[strings.ToLower(ts.Name)]
+		out = append(out, models.EnvService{Name: ts.Name, Port: ts.Port, Description: ts.Description, Enabled: enabled})
+	}
+	return out, ""
+}
+
+// applyEnvServiceToggles 只允许切换已有自定义服务的启用状态，不允许增删改。
+func applyEnvServiceToggles(existing []models.EnvService, sel []envServiceInput) ([]models.EnvService, string) {
+	idx := map[string]int{}
+	for i, s := range existing {
+		idx[strings.ToLower(s.Name)] = i
+	}
+	out := make([]models.EnvService, len(existing))
+	copy(out, existing)
+	seen := map[string]bool{}
+	for _, s := range sel {
+		name := strings.TrimSpace(s.Name)
+		key := strings.ToLower(name)
+		i, ok := idx[key]
+		if !ok {
+			return nil, "自定义服务不可修改或删除：" + name
+		}
+		if seen[key] {
+			return nil, "自定义服务名称重复：" + name
+		}
+		seen[key] = true
+		if s.Enabled != nil {
+			out[i].Enabled = *s.Enabled
+		}
+	}
+	return out, ""
+}
+
+// clampCapabilitiesToTemplate 按环境创建时的模板能力快照强制关闭模板不支持的能力，
+// 防止编辑接口绕过新建时确定的能力边界。快照为空（历史数据）时不额外限制。
+func clampCapabilitiesToTemplate(env *models.Environment, graphical, coder, jupyter bool) (bool, bool, bool) {
+	if env.TemplateGraphical != nil && !*env.TemplateGraphical {
+		graphical = false
+	}
+	if env.TemplateCoder != nil && !*env.TemplateCoder {
+		coder = false
+	}
+	if env.TemplateJupyter != nil && !*env.TemplateJupyter {
+		jupyter = false
+	}
+	return graphical, coder, jupyter
 }
 
 // validServicePassword enforces the Coder Server / Jupyter token rules:
@@ -133,7 +226,7 @@ func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets 
 			if pw, err := s.auth.Decrypt(e.JupyterPasswordEnc); err == nil {
 				jupyter.Password = pw
 				if e.NodePortJupyter > 0 {
-					jupyter.URL = fmt.Sprintf("%s:%d/?token=%s", host, e.NodePortJupyter, pw)
+					jupyter.URL = fmt.Sprintf("%s:%d/lab/?token=%s", host, e.NodePortJupyter, pw)
 				}
 			}
 		}
@@ -150,20 +243,19 @@ func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets 
 }
 
 func (s *Server) handleListEnvironments(w http.ResponseWriter, r *http.Request, u *models.User) {
-	all, err := s.db.ListEnvironmentsWithNames(r.Context(), 0, 0)
+	userID := int64(0)
+	if !u.IsPlatformAdmin {
+		userID = u.ID
+	}
+	all, err := s.db.ListEnvironmentsWithNames(r.Context(), 0, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := []models.Environment{}
 	for i := range all {
-		e := &all[i]
-		if u.IsPlatformAdmin || e.UserID == u.ID {
-			s.syncEnv(r, e)
-			out = append(out, *e)
-		}
+		s.syncEnv(r, &all[i])
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, all)
 }
 
 func (s *Server) handleAdminListEnvironments(w http.ResponseWriter, r *http.Request, u *models.User) {
@@ -200,16 +292,37 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		ShmEnabled      bool   `json:"shm_enabled"`
 		ShmMi           int64  `json:"shm_mi"`
 		RootPV          *bool  `json:"rootpv"`
+		// 仅用于选择模板中的自定义服务是否启用；缺省（nil）时全部启用。
+		Services *[]envServiceInput `json:"services"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.UnitID <= 0 || req.TemplateID <= 0 {
-		writeError(w, http.StatusBadRequest, "请选择单位和容器模板")
+	if req.TemplateID <= 0 {
+		writeError(w, http.StatusBadRequest, "请选择容器模板")
 		return
 	}
-	unit, err := s.db.GetUnit(r.Context(), req.UnitID)
+	// 一个用户只隶属于一个单位：单位由成员关系确定，不信任前端传值。
+	memberships, err := s.db.ListUserMemberships(r.Context(), u.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(memberships) == 0 {
+		writeError(w, http.StatusForbidden, "您尚未加入任何单位，请联系管理员")
+		return
+	}
+	if len(memberships) > 1 {
+		writeError(w, http.StatusBadRequest, "您隶属于多个单位，系统无法自动确定所属单位，请联系管理员")
+		return
+	}
+	membership := memberships[0]
+	if req.UnitID > 0 && req.UnitID != membership.UnitID {
+		writeError(w, http.StatusBadRequest, "您不属于该单位")
+		return
+	}
+	unit, err := s.db.GetUnit(r.Context(), membership.UnitID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "单位不存在")
 		return
@@ -234,6 +347,11 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 	if !tpl.JupyterEnabled {
 		req.JupyterEnabled = false
 	}
+	envServices, svcMsg := buildEnvServicesFromTemplate(tpl, req.Services)
+	if svcMsg != "" {
+		writeError(w, http.StatusBadRequest, svcMsg)
+		return
+	}
 	mode := tpl.RootPV
 	if req.RootPV != nil {
 		mode = *req.RootPV
@@ -246,13 +364,6 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "该模板不支持临时模式")
 		return
 	}
-	var membership *models.Membership
-	membership, err = s.db.GetMembership(r.Context(), unit.ID, u.ID)
-	if err != nil {
-		writeError(w, http.StatusForbidden, "您不属于该单位")
-		return
-	}
-
 	cpu := req.CPUMilli
 	if cpu <= 0 {
 		cpu = tpl.CPUMilli
@@ -278,13 +389,11 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 	}
 
 	userLimitCPU, userLimitMem, userLimitStorage := unit.CPUMilli, unit.MemMi, unit.StorageGi
-	if membership != nil {
-		if membership.CPUMilli > 0 || membership.MemMi > 0 || membership.StorageGi > 0 {
-			userLimitCPU, userLimitMem, userLimitStorage = membership.CPUMilli, membership.MemMi, membership.StorageGi
-		} else {
-			writeError(w, http.StatusForbidden, "二级管理员尚未为您分配资源上限")
-			return
-		}
+	if membership.CPUMilli > 0 || membership.MemMi > 0 || membership.StorageGi > 0 {
+		userLimitCPU, userLimitMem, userLimitStorage = membership.CPUMilli, membership.MemMi, membership.StorageGi
+	} else {
+		writeError(w, http.StatusForbidden, "二级管理员尚未为您分配资源上限")
+		return
 	}
 	userUsage, err := s.db.UsageByUser(r.Context(), unit.ID, u.ID)
 	if err != nil {
@@ -399,7 +508,7 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 	vncService := ""
 	vncPort := int32(0)
 	if graphical {
-		vncService = podName + "-novnc"
+		vncService = kube.VNCServiceName(podName)
 		vncPort = tpl.VNCPort
 	}
 	coderPass, jupyterPass := "", ""
@@ -431,14 +540,14 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 	coderService, jupyterService := "", ""
 	coderPort, jupyterPort := int32(0), int32(0)
 	if req.CoderEnabled {
-		coderService = podName + "-coder"
+		coderService = kube.CoderServiceName(podName)
 		coderPort = tpl.CoderPort
 		if coderPort <= 0 {
 			coderPort = 6063
 		}
 	}
 	if req.JupyterEnabled {
-		jupyterService = podName + "-jupyter"
+		jupyterService = kube.JupyterServiceName(podName)
 		jupyterPort = tpl.JupyterPort
 		if jupyterPort <= 0 {
 			jupyterPort = 8888
@@ -453,7 +562,7 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		Namespace:          unit.Namespace,
 		PodName:            podName,
 		PVCName:            podName + "-rootfs",
-		SSHService:         podName + "-ssh",
+		SSHService:         kube.SSHServiceName(podName),
 		VNCService:         vncService,
 		CoderService:       coderService,
 		JupyterService:     jupyterService,
@@ -482,6 +591,10 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		Username:           u.Username,
 		UnitSlug:           unit.Slug,
 		UnitName:           unit.Name,
+		Services:           envServices,
+		TemplateGraphical:  &tpl.Graphical,
+		TemplateCoder:      &tpl.CoderEnabled,
+		TemplateJupyter:    &tpl.JupyterEnabled,
 	}
 	env, err = s.db.CreateEnvironment(r.Context(), env)
 	if err != nil {
@@ -555,6 +668,8 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 		ShmEnabled      *bool  `json:"shm_enabled"`
 		ShmMi           int64  `json:"shm_mi"`
 		RootPV          *bool  `json:"rootpv"`
+		// 仅在已有自定义服务中切换启用状态；缺省（nil）时保持不变。
+		Services *[]envServiceInput `json:"services"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -585,6 +700,15 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 		}
 	} else {
 		storage = 0
+	}
+	services := env.Services
+	if req.Services != nil {
+		toggled, svcMsg := applyEnvServiceToggles(env.Services, *req.Services)
+		if svcMsg != "" {
+			writeError(w, http.StatusBadRequest, svcMsg)
+			return
+		}
+		services = toggled
 	}
 
 	unit, err := s.db.GetUnit(r.Context(), env.UnitID)
@@ -644,6 +768,14 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	if req.Graphical != nil {
 		graphical = *req.Graphical
 	}
+	coderEnabled, jupyterEnabled := env.CoderEnabled, env.JupyterEnabled
+	if req.CoderEnabled != nil {
+		coderEnabled = *req.CoderEnabled
+	}
+	if req.JupyterEnabled != nil {
+		jupyterEnabled = *req.JupyterEnabled
+	}
+	graphical, coderEnabled, jupyterEnabled = clampCapabilitiesToTemplate(env, graphical, coderEnabled, jupyterEnabled)
 	if req.ShmMi < 0 {
 		writeError(w, http.StatusBadRequest, "大 SHM 大小必须大于 0 MiB")
 		return
@@ -699,26 +831,26 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 			vncEnc, _ = s.auth.Encrypt(auth.RandomPassword(8))
 		}
 	}
-	vncService, vncPort := env.VNCService, env.NodePortVNC
+	vncService := env.VNCService
+	vncContainerPort, vncNodePort := env.VNCPort, env.NodePortVNC
 	if graphical {
 		if vncService == "" {
-			vncService = env.PodName + "-novnc"
+			vncService = kube.VNCServiceName(env.PodName)
+		}
+		if vncContainerPort <= 0 {
+			vncContainerPort = 6901
+			if tpl, tplErr := s.db.GetTemplate(r.Context(), env.TemplateID); tplErr == nil && tpl.VNCPort > 0 {
+				vncContainerPort = tpl.VNCPort
+			}
 		}
 	} else {
-		if err := s.kube.DeleteService(r.Context(), env.Namespace, env.PodName+"-novnc"); err != nil {
+		if err := s.kube.DeleteService(r.Context(), env.Namespace, kube.VNCServiceName(env.PodName)); err != nil {
 			writeError(w, http.StatusInternalServerError, "关闭图形界面失败: "+err.Error())
 			return
 		}
-		vncService, vncPort = "", 0
+		vncService, vncContainerPort, vncNodePort = "", 0, 0
 	}
 
-	coderEnabled, jupyterEnabled := env.CoderEnabled, env.JupyterEnabled
-	if req.CoderEnabled != nil {
-		coderEnabled = *req.CoderEnabled
-	}
-	if req.JupyterEnabled != nil {
-		jupyterEnabled = *req.JupyterEnabled
-	}
 	coderEnc, jupyterEnc := env.CoderPasswordEnc, env.JupyterPasswordEnc
 	if coderEnabled {
 		if pw := strings.TrimSpace(req.CoderPassword); pw != "" {
@@ -769,13 +901,13 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	}
 	if coderEnabled {
 		if coderService == "" {
-			coderService = env.PodName + "-coder"
+			coderService = kube.CoderServiceName(env.PodName)
 		}
 		if coderPort <= 0 {
 			coderPort, _ = templatePorts()
 		}
 	} else {
-		if err := s.kube.DeleteService(r.Context(), env.Namespace, env.PodName+"-coder"); err != nil {
+		if err := s.kube.DeleteService(r.Context(), env.Namespace, kube.CoderServiceName(env.PodName)); err != nil {
 			writeError(w, http.StatusInternalServerError, "关闭 Coder Server 失败: "+err.Error())
 			return
 		}
@@ -783,13 +915,13 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	}
 	if jupyterEnabled {
 		if jupyterService == "" {
-			jupyterService = env.PodName + "-jupyter"
+			jupyterService = kube.JupyterServiceName(env.PodName)
 		}
 		if jupyterPort <= 0 {
 			_, jupyterPort = templatePorts()
 		}
 	} else {
-		if err := s.kube.DeleteService(r.Context(), env.Namespace, env.PodName+"-jupyter"); err != nil {
+		if err := s.kube.DeleteService(r.Context(), env.Namespace, kube.JupyterServiceName(env.PodName)); err != nil {
 			writeError(w, http.StatusInternalServerError, "关闭 Jupyter 失败: "+err.Error())
 			return
 		}
@@ -804,11 +936,11 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	}
 	message := "环境配置已更新，启动后生效"
 	if err := s.db.UpdateEnvironmentConfig(r.Context(), env.ID, name, req.CPUMilli, req.MemMi, storage, graphical, coderEnabled, jupyterEnabled, shmEnabled, shmMi,
-		vncService, vncPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message); err != nil {
+		vncService, vncContainerPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message, services); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, env.NodePortSSH, vncPort, coderNodePort, jupyterNodePort)
+	_ = s.db.UpdateEnvNodePorts(r.Context(), env.ID, env.NodePortSSH, vncNodePort, coderNodePort, jupyterNodePort)
 	env.Name = name
 	env.CPUMilli = req.CPUMilli
 	env.MemMi = req.MemMi
@@ -819,7 +951,8 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	env.ShmEnabled = shmEnabled
 	env.ShmMi = shmMi
 	env.VNCService = vncService
-	env.NodePortVNC = vncPort
+	env.VNCPort = vncContainerPort
+	env.NodePortVNC = vncNodePort
 	env.CoderService = coderService
 	env.JupyterService = jupyterService
 	env.CoderPort = coderPort
@@ -830,6 +963,7 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	env.VNCPasswordEnc = vncEnc
 	env.CoderPasswordEnc = coderEnc
 	env.JupyterPasswordEnc = jupyterEnc
+	env.Services = services
 	env.StatusMessage = message
 	s.db.Audit(r.Context(), u.ID, u.Username, "update_environment", env.Name, env.Namespace+"/"+env.PodName)
 	writeJSON(w, http.StatusOK, s.envView(r, env, true))

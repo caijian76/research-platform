@@ -146,7 +146,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -192,9 +192,10 @@ async function load(silent = false) {
 }
 
 // 环境状态/端口变化由 WebSocket 信号驱动；仅弹窗打开时静默刷新。
-onEvent(['env', 'environments', 'ports'], () => {
+const offEvents = onEvent(['env', 'environments', 'ports'], () => {
   if (props.modelValue) load(true).catch(() => {})
 })
+onBeforeUnmount(() => offEvents())
 
 watch(
   () => [props.modelValue, props.envId],

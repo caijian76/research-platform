@@ -1,6 +1,6 @@
 # 科研云平台（Research Platform）
 
-面向科研人员的容器化科研环境平台。用户通过浏览器登录后，可以按二级单位分配的资源额度创建 RootPV（持久化根文件系统）容器环境，并通过 **SSH / WebSSH / noVNC 图形桌面** 使用。
+面向科研人员的容器化科研环境平台。用户通过浏览器登录后，可以按二级单位分配的资源额度创建 RootPV（持久化根文件系统）容器环境，并通过 **SSH / WebSSH / noVNC 图形桌面 / Coder Server / Jupyter** 使用。
 
 - 前端：Vue 3 + Vite + Element Plus + Pinia + xterm.js
 - 后端：Go 1.24 + 标准库 `net/http` + `client-go`
@@ -22,20 +22,22 @@
   - 成员额度口径相同：单个环境不超过个人 CPU / 内存上限，运行中环境合计不超过个人上限，全部环境存储合计不超过个人存储上限。
   - 单位的"已分配存储"展示成员存储配额合计，同时显示环境实际占用；成员的"已分配存储"展示其全部环境配置存储之和。停止环境立即释放运行中 CPU/内存，删除环境释放环境存储占用。
 - **容器模板管理**
-  - 配置镜像、默认 CPU/内存/存储、SSH 容器端口、noVNC 容器端口、是否 RootPV、是否启用。
+  - 配置镜像、默认 CPU/内存/存储、SSH 容器端口、noVNC 容器端口、Coder Server 端口（默认 6063）、Jupyter 端口（默认 8888）、是否 RootPV、是否启用，以及是否允许开启 Coder Server / Jupyter。
 - **科研环境**
   - 支持启动、停止、重启、删除；RootPV 环境删除重建后数据保留。
-  - root 密码 / VNC 密码留空时自动生成（root 14 位、VNC 8 位）。
+  - root 密码 / VNC 密码留空时自动生成（root 14 位、VNC 8 位）；Coder Server / Jupyter 密码留空时自动生成 8 位字母数字。
   - 可选"开启图形化界面"：开启时容器启动 `sshd,vnc,websockify` 并提供 noVNC；关闭时仅启动 `sshd`。
+  - 可按模板能力开启 Coder Server（`codeserver`）与 Jupyter（`jupyter`），分别通过独立 NodePort 访问，并注入 `CODESERVER_PW` / `JUPYTER_PW`。
 - **连接方式**
   - SSH：显示主机、NodePort、用户名、root 密码及完整 SSH 命令。
   - WebSSH：浏览器内 xterm 终端，**在新标签页以全屏页面打开**。
   - noVNC：新标签页打开图形桌面，也可在连接对话框内嵌显示。
+  - Coder Server：新标签页打开，URL 携带 `?tkn=<密码>`；Jupyter：新标签页打开，地址为 `主机:端口/lab/?token=<密码>`。
 - **端口映射**
-  - 环境列表「更多 → 端口」打开端口映射窗口，集中显示 SSH、图形桌面与自定义端口。
+  - 环境列表「更多 → 端口」打开端口映射窗口，集中显示 SSH、图形桌面、Coder Server、Jupyter 与自定义端口。
   - 可添加自定义端口映射：指定容器内端口与协议（TCP/UDP），由 Kubernetes 自动分配 NodePort（不可手动指定），外部通过 `NodeIP:NodePort` 访问。
-  - SSH 与图形桌面端口为系统端口，不可删除；每个环境最多添加 5 个自定义端口映射（不占用系统端口名额）。
-  - 环境列表「端口映射」列以「类型 / 容器内端口 / NodePort」统一展示 SSH、图形桌面与自定义端口。
+  - SSH、图形桌面、Coder Server、Jupyter 端口为系统端口，不可删除；每个环境最多添加 5 个自定义端口映射（不占用系统端口名额）。
+  - 环境列表「端口映射」列以「类型 / 容器内端口 / NodePort」统一展示系统端口与自定义端口。
 - **命名空间隔离**
   - 平台自身组件运行在 `research-system`。
   - 每个二级单位的环境运行在独立命名空间 `research-unit-<slug>`。
@@ -61,8 +63,10 @@
                        research-unit-<slug>     单位隔离命名空间
                          ├─ Pod (allinone 镜像, RootPV annotations)
                          ├─ PVC (RootPV 持久化根文件系统, rook-ceph-block)
-                         ├─ Service ssh    22 → Pod:22（NodePort 自动分配）
-                         └─ Service novnc  NodePort → 6080 → Pod:<vnc_port>
+                         ├─ Service ssh      22 → Pod:22（NodePort 自动分配）
+                         ├─ Service novnc    NodePort → 6080 → Pod:<vnc_port>
+                         ├─ Service coder    NodePort → Pod:<coder_port>（可选）
+                         └─ Service jupyter  NodePort → Pod:<jupyter_port>（可选）
 ```
 
 连接链路：
@@ -70,8 +74,10 @@
 | 方式 | 链路 |
 |---|---|
 | SSH | 浏览器/终端 → `NodeIP:<ssh NodePort>` → Pod:22 |
-| WebSSH | 浏览器 WebSocket → `/api/environments/{id}/webssh` → 后端通过集群内 DNS 连接 `<pod>-ssh:22` |
+| WebSSH | 浏览器 WebSocket → `/api/environments/{id}/webssh` → 后端通过集群内 DNS 连接 `svc-<pod>-ssh:22` |
 | noVNC | 浏览器 → `NodeIP:<vnc NodePort>` → Service:6080 → Pod:6901（websockify） |
+| Coder Server | 浏览器 → `NodeIP:<coder NodePort>` → Service → Pod:<coder_port>（默认 6063，URL `?tkn=`） |
+| Jupyter | 浏览器 → `NodeIP:<jupyter NodePort>` → Service → Pod:<jupyter_port>（默认 8888，地址 `/lab/?token=`） |
 | 自定义端口 | 客户端 → `NodeIP:<自动分配 NodePort>` → Service → Pod:<容器端口>（TCP/UDP） |
 
 ---
@@ -125,7 +131,7 @@ research-platform/
   - Go 1.24+、Node.js 18+、npm、`make`、`podman`、`kubectl`、`ctr`（需能操作 `k8s.io` containerd 命名空间）。
 - 网络：
   - 可拉取 `docker.1ms.run/library/postgres:16-alpine` 与工作区镜像；
-  - 集群节点可拉取工作区镜像（默认 `registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.0`）。
+  - 集群节点可拉取工作区镜像（默认 `registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.1`）。
 
 ### 构建镜像
 
@@ -192,7 +198,7 @@ http://<NodeIP>:30080
 
 本仓库的容器包为 **public**，集群可匿名拉取，无需 `imagePullSecrets`。
 
-镜像标签的用途：`latest` 与 `0.1.0` / `0.1` 这类标签只在发版时产生，适合稳定部署；`sha-<提交>` 不可变，适合精确回溯。`deploy/03-backend.yaml` 当前使用 `0.1.0` 并配 `imagePullPolicy: IfNotPresent`。旧的 `edge` / `main` 标签来自先前"每次 push 都构建"的配置，已停止更新，不要继续引用。
+镜像标签的用途：`latest` 与 `0.4.2` / `0.4` 这类标签只在发版时产生，适合稳定部署；`sha-<提交>` 不可变，适合精确回溯。`deploy/03-backend.yaml` 当前使用 `0.4.2` 并配 `imagePullPolicy: IfNotPresent`。旧的 `edge` / `main` 标签来自先前"每次 push 都构建"的配置，已停止更新，不要继续引用。
 
 > 若把包可见性改为 Private，才需要创建 pull secret：`kubectl -n research-system create secret docker-registry ghcr-pull --docker-server=ghcr.io --docker-username=<GitHub 用户名> --docker-password=<带 read:packages 权限的 PAT>`，并在清单中补 `imagePullSecrets: [{name: ghcr-pull}]`。
 
@@ -283,15 +289,16 @@ kubectl -n research-system rollout restart deployment/research-platform
 ### 新建科研环境
 
 - **所属单位 / 容器模板**：决定命名空间、镜像和默认规格；表单会按模板默认值与个人静态配额自动钳制，存储默认值同时受剩余存储额度约束。
-- **主机名称**：即容器 Pod 名称，需符合 DNS-1123 label —— 只能用小写字母、数字和连字符，以字母或数字开头结尾，最长 48 位（给 `-rootfs` / `-ssh` / `-novnc` 等派生名称留出余量）。留空按「用户名-5 位 hash」自动生成（用户名会转小写、非法字符替换为连字符，例如 `yf-admin-fdc80`）。同一单位（命名空间）内不允许重名，冲突返回 409；创建后不可修改。另外不能以 `-ssh`、`-novnc`、`-tcp<端口>`、`-udp<端口>` 结尾 —— 这些是平台为每个环境派生的 Service 名后缀，用作主机名会与已有环境撞名（例如已有 `foo` 时再建 `foo-ssh`，启动阶段会因 Service 重名失败）。
+- **主机名称**：即容器 Pod 名称与 headless Service 名称，需符合 DNS-1123 label —— 只能用小写字母、数字和连字符，以字母或数字开头结尾，最长 48 位（给 `-rootfs` 与 `svc-<名>-<kind>` 等派生名称留出余量）。留空按「用户名-5 位 hash」自动生成（用户名会转小写、非法字符替换为连字符，例如 `yf-admin-fdc80`；若结果以 `svc-` 开头会自动改为 `ws-`）。同一单位（命名空间）内不允许重名，冲突返回 409；创建后不可修改。主机名不能以 `svc-` 开头 —— 该前缀保留给平台派生的非 headless Service（SSH/VNC/Coder/Jupyter/自定义端口），因此 `foo` 与 `foo-ssh` 这类主机名可以共存。
 - **root 密码**：6–64 位；留空自动生成 14 位随机密码，通过 `ROOT_PW` 注入。
 - **图形化界面**：
-  - 开启（默认）：显示 VNC 密码输入框；留空自动生成 8 位密码；容器 `SERVICES=sshd,vnc,websockify`。
-  - 关闭：不显示 VNC 密码；`SERVICES=sshd`；不创建 noVNC Service/NodePort。
+  - 开启（默认）：显示 VNC 密码输入框；留空自动生成 8 位密码；容器 `SERVICES` 追加 `vnc,websockify`。
+  - 关闭：不显示 VNC 密码；不追加 `vnc,websockify`；不创建 noVNC Service/NodePort。
+- **Coder Server / Jupyter**：仅当模板允许时可选。开启后分别追加 `codeserver` / `jupyter` 到 `SERVICES`、注入 `CODESERVER_PW` / `JUPYTER_PW`（留空自动生成 8 位字母数字），并创建对应 NodePort Service。
 - **规格**：创建时只校验单个环境的 CPU/内存不超过个人上限、全部环境存储合计不超过个人与单位上限；不考虑当前运行中 Pod 的 CPU/内存用量。启动时才校验运行中合计是否超过个人与单位上限。
 - **大SHM**：内存配置右侧可开启「大shm」并填写 MiB 大小（不能超过内存的 1/2）。开启后创建 Pod 时会挂载 `medium: Memory` 的 emptyDir 到 `/dev/shm`，`sizeLimit` 为填写值；写入 SHM 的内容占用容器内存，过大可能导致 OOM。
 - **默认状态**：创建后环境为「已停止」，仅创建 RootPV PVC（如适用）与数据库记录，不创建 Pod/Service；需在列表中点击「启动」后连接使用。
-- **环境互访**：启动时会额外创建一个与主机名同名的 headless Service（`clusterIP: None`），同一单位（命名空间）内的其他环境可直接用主机名互访，例如在 `test2` 中 `ping test1`、`ssh test1`、`curl http://test1:8080`。跨单位需要带命名空间：`ping test1.research-unit-yf`。注意不能拿 `<名>-ssh` 这类 NodePort/ClusterIP Service 做 ICMP —— 发往 ClusterIP 的 ICMP 不会被 kube-proxy 转发，会返回 `Destination Port Unreachable`。
+- **环境互访**：启动时会额外创建一个与主机名同名的 headless Service（`clusterIP: None`），同一单位（命名空间）内的其他环境可直接用主机名互访，例如在 `test2` 中 `ping test1`、`ssh test1`、`curl http://test1:8080`。跨单位需要带命名空间：`ping test1.research-unit-yf`。注意不能拿 `svc-<名>-ssh` 这类 NodePort/ClusterIP Service 做 ICMP —— 发往 ClusterIP 的 ICMP 不会被 kube-proxy 转发，会返回 `Destination Port Unreachable`。
 - 每次打开新建对话框都会重新拉取额度，新建/停止/启动/删除后"运行中 CPU/内存"和"已分配存储"会实时更新。
 
 ### 编辑科研环境
@@ -326,7 +333,9 @@ kubectl -n research-system rollout restart deployment/research-platform
 | `ROOT_PW` | root 密码，用于 SSH / WebSSH |
 | `VNC_PW` | VNC 密码（仅图形化环境） |
 | `VNC_GEOMETRY` | 图形分辨率，默认 `1440x900` |
-| `SERVICES` | 需要启动的服务：`sshd` 或 `sshd,vnc,websockify` |
+| `CODESERVER_PW` | Coder Server 密码（仅启用时） |
+| `JUPYTER_PW` | Jupyter 密码 / token（仅启用时） |
+| `SERVICES` | 需要启动的服务，按开关组合：`sshd`、`vnc,websockify`、`codeserver`、`jupyter`，并追加该环境保存的自定义服务名称，用逗号连接（如 `sshd,vnc,websockify,codeserver,jupyter,myapp`） |
 | `WORKSPACE_NAME` | 主机名（即环境名称，同时是 Pod 名称） |
 
 镜像约定：
@@ -334,12 +343,13 @@ kubectl -n research-system rollout restart deployment/research-platform
 - SSH 监听容器端口 **22**。
 - noVNC/websockify 监听模板配置的 `vnc_port`（默认 **6901**）。
 - 平台创建的 noVNC Service：`NodePort → Service:6080 → Pod:<vnc_port>`。
-- 仅需 SSH 的环境可以关闭图形化，此时不会要求镜像启动 VNC。
+- Coder Server 监听模板配置的 `coder_port`（默认 **6063**），Jupyter 监听 `jupyter_port`（默认 **8888**），各自以 NodePort 直接暴露。
+- 仅需 SSH 的环境可以关闭图形化，此时不会要求镜像启动 VNC；Coder/Jupyter 同理按模板与创建时的开关决定是否启动。
 
 测试镜像：
 
 ```text
-registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.0
+registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.1
 ```
 
 ## RootPV 持久化
@@ -369,7 +379,7 @@ RootPV 环境会：
 | `users` | 平台账号、bcrypt 密码哈希、平台管理员标志、禁用标志 |
 | `units` | 二级单位、namespace、CPU/内存/存储上限 |
 | `memberships` | 用户-单位关系、角色（`unit_admin` / `member`）、个人资源上限 |
-| `templates` | 容器模板：镜像、RootPV 标志、默认规格、SSH/noVNC 端口、启用状态 |
+| `templates` | 容器模板：镜像、RootPV 标志、默认规格、SSH/noVNC/Coder/Jupyter 端口、图形化/服务开关、启用状态 |
 | `environments` | 环境元数据：Pod/PVC/Service 名称、资源、端口、加密密码、期望状态与运行状态 |
 | `env_ports` | 自定义端口映射：容器端口、自动分配的 NodePort、Service 名称与协议 |
 | `snapshots` | 环境快照记录：名称、K8s VolumeSnapshot 名称、状态、大小与错误信息 |
