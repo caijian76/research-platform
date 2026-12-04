@@ -65,7 +65,13 @@
             <div class="tpl-label">环境模式</div>
             <el-radio-group v-model="form.rootpv" @change="applyTemplateDefaults">
               <el-radio v-if="selectedTemplate.rootpv" :value="true">持久化</el-radio>
-              <el-radio v-if="selectedTemplate.ephemeral" :value="false">临时</el-radio>
+              <el-radio v-if="selectedTemplate.ephemeral" :value="false">
+                临时
+                <el-tooltip placement="top" effect="light">
+                  <template #content>临时存储限制为 {{ ephemeralStorageMi }}MiB，如超额，环境可能被强制重启</template>
+                  <el-icon class="mode-help"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </el-radio>
             </el-radio-group>
           </div>
           <div class="tpl-section-title">推荐配置</div>
@@ -158,6 +164,7 @@ const auth = useAuth()
 const envs = ref([])
 const templates = ref([])
 const categories = ref([])
+const ephemeralStorageMi = ref(500)
 const units = ref([])
 const memberships = ref([])
 const loading = ref(false)
@@ -294,6 +301,12 @@ async function loadOptions() {
   ])
   templates.value = tpls
   categories.value = cats
+  try {
+    const ps = await api.get('/platform-settings')
+    ephemeralStorageMi.value = Number(ps.ephemeral_storage_mi) || 500
+  } catch {
+    ephemeralStorageMi.value = 500
+  }
   if (auth.isAdmin) {
     units.value = await api.get('/admin/units')
   } else {
@@ -551,6 +564,7 @@ onBeforeUnmount(() => { if (offEvents) offEvents() })
 .tpl-custom-desc { flex: 1; min-width: 0; font-size: 12px; color: var(--el-text-color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tpl-custom-actions { display: flex; align-items: center; gap: 12px; padding-top: 6px; }
 .tpl-svc-empty { font-size: 12px; color: var(--el-text-color-secondary); }
+.mode-help { margin-left: 4px; color: var(--el-text-color-secondary); vertical-align: -2px; }
 .tpl-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.6; }
 .tpl-hint .template-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-word; }
 .hint-warn { color: #e6a23c; }

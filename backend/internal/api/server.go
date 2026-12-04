@@ -59,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/templates", s.withAuth(s.handleListTemplates))
 	mux.HandleFunc("GET /api/template-categories", s.withAuth(s.handleListTemplateCategories))
+	mux.HandleFunc("GET /api/platform-settings", s.withAuth(s.handlePlatformSettings))
 
 	mux.HandleFunc("GET /api/environments", s.withAuth(s.handleListEnvironments))
 	mux.HandleFunc("POST /api/environments", s.withAuth(s.handleCreateEnvironment))

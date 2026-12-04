@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -393,6 +394,13 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 	}
 	cpu := *resource.NewMilliQuantity(e.CPUMilli, resource.DecimalSI)
 	mem := *resource.NewQuantity(e.MemMi*1024*1024, resource.BinarySI)
+	requests := corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem}
+	limits := corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem}
+	if !e.RootPV && e.EphemeralStorageMi > 0 {
+		ephemeral := *resource.NewQuantity(e.EphemeralStorageMi*1024*1024, resource.BinarySI)
+		requests[corev1.ResourceEphemeralStorage] = ephemeral
+		limits[corev1.ResourceEphemeralStorage] = ephemeral
+	}
 	services := "sshd"
 	envVars := []corev1.EnvVar{{Name: "ROOT_PW", Value: sshPassword}}
 	ports := []corev1.ContainerPort{{Name: "ssh", ContainerPort: e.SSHPort, Protocol: corev1.ProtocolTCP}}
@@ -456,8 +464,8 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 				Ports:           ports,
 				VolumeMounts:    mounts,
 				Resources: corev1.ResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem},
-					Limits:   corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem},
+					Requests: requests,
+					Limits:   limits,
 				},
 				ReadinessProbe: &corev1.Probe{
 					ProbeHandler:        corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("ssh")}},
@@ -602,6 +610,45 @@ func (c *Client) ensureHeadlessService(ctx context.Context, e *models.Environmen
 	return nil
 }
 
+// removeStalePod deletes an existing terminal pod (Completed/Failed) or one that
+// is already being deleted, so a start request can recreate it. Running pods are
+// left untouched (idempotent start).
+func (c *Client) removeStalePod(ctx context.Context, e *models.Environment) error {
+	pod, err := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	terminal := pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+	if pod.DeletionTimestamp == nil && !terminal {
+		return nil
+	}
+	grace := int64(0)
+	if err := c.cs.CoreV1().Pods(e.Namespace).Delete(ctx, e.PodName, metav1.DeleteOptions{GracePeriodSeconds: &grace}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		_, getErr := c.cs.CoreV1().Pods(e.Namespace).Get(ctx, e.PodName, metav1.GetOptions{})
+		if apierrors.IsNotFound(getErr) {
+			return nil
+		}
+		if getErr != nil {
+			return getErr
+		}
+		if time.Now().After(deadline) {
+			return errors.New("等待旧 Pod 释放超时")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
 // EnsureServicesAndPod brings a stopped environment back to running.
 func (c *Client) EnsureServicesAndPod(ctx context.Context, e *models.Environment, sshPassword, vncPassword, coderPassword, jupyterPassword string) error {
 	if err := c.ensureHeadlessService(ctx, e); err != nil {
@@ -649,6 +696,9 @@ func (c *Client) EnsureServicesAndPod(ctx context.Context, e *models.Environment
 	e.NodePortVNC = nodePort(vncSvc)
 	e.NodePortCoder = nodePort(coderSvc)
 	e.NodePortJupyter = nodePort(jupyterSvc)
+	if err := c.removeStalePod(ctx, e); err != nil {
+		return err
+	}
 	pod := c.buildPod(e, sshPassword, vncPassword, coderPassword, jupyterPassword)
 	_, err = c.cs.CoreV1().Pods(e.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
@@ -1138,6 +1188,48 @@ func (c *Client) RestoreVolumeSnapshot(ctx context.Context, e *models.Environmen
 }
 
 // PodState returns a normalized state and human readable message.
+// evictionInfo returns a human-readable reason when kubelet evicted the pod and
+// whether it was caused by the ephemeral-storage limit. Evicted pods often keep
+// phase=Succeeded/Failed with status.reason empty, so the event stream is the
+// reliable source.
+func (c *Client) evictionInfo(ctx context.Context, pod *corev1.Pod) (string, bool) {
+	selector := fields.SelectorFromSet(fields.Set{
+		"involvedObject.name": pod.Name,
+		"involvedObject.kind": "Pod",
+	}).String()
+	events, err := c.cs.CoreV1().Events(pod.Namespace).List(ctx, metav1.ListOptions{FieldSelector: selector})
+	if err != nil {
+		return "", false
+	}
+	msg := ""
+	var latest time.Time
+	for i := range events.Items {
+		ev := &events.Items[i]
+		if ev.Reason != "Evicted" {
+			continue
+		}
+		ts := ev.LastTimestamp.Time
+		if ts.IsZero() {
+			ts = ev.EventTime.Time
+		}
+		if msg == "" || ts.After(latest) {
+			msg, latest = ev.Message, ts
+		}
+	}
+	if msg == "" {
+		return "", false
+	}
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "ephemeral local storage"), strings.Contains(lower, "ephemeral-storage"):
+		return "临时存储超额，环境已被强制停止", true
+	case strings.Contains(lower, "memory"):
+		return "内存不足，环境已被强制停止", false
+	default:
+		return "环境已被驱逐：" + msg, false
+	}
+}
+
 func (c *Client) PodState(ctx context.Context, e *models.Environment) (string, string) {
 	pod, err := c.podFromCache(e.Namespace, e.PodName)
 	if apierrors.IsNotFound(err) {
@@ -1152,11 +1244,26 @@ func (c *Client) PodState(ctx context.Context, e *models.Environment) (string, s
 	if err != nil {
 		return e.Status, err.Error()
 	}
+	if pod.Status.Reason == "Evicted" {
+		if msg, ephemeral := c.evictionInfo(ctx, pod); msg != "" {
+			if ephemeral {
+				return "evicted", msg
+			}
+			return "stopped", msg
+		}
+		return "stopped", "环境已被驱逐"
+	}
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" && cs.State.Waiting.Reason != "ContainerCreating" {
 			return "error", cs.State.Waiting.Reason + ": " + cs.State.Waiting.Message
 		}
 		if cs.State.Terminated != nil {
+			if msg, ephemeral := c.evictionInfo(ctx, pod); msg != "" {
+				if ephemeral {
+					return "evicted", msg
+				}
+				return "stopped", msg
+			}
 			return "stopped", fmt.Sprintf("容器已退出 (%s)", cs.State.Terminated.Reason)
 		}
 	}
@@ -1175,6 +1282,12 @@ func (c *Client) PodState(ctx context.Context, e *models.Environment) (string, s
 	case corev1.PodPending:
 		return "starting", "调度/启动中"
 	case corev1.PodFailed:
+		if msg, ephemeral := c.evictionInfo(ctx, pod); msg != "" {
+			if ephemeral {
+				return "evicted", msg
+			}
+			return "stopped", msg
+		}
 		return "error", pod.Status.Message
 	case corev1.PodSucceeded:
 		return "stopped", "容器已结束"

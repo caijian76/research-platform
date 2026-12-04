@@ -27,6 +27,11 @@
           <el-input-number v-model="form.storage_gib" :min="1" :step="10" :precision="0" />
           <span class="unit">GiB</span>
         </el-form-item>
+        <el-form-item label="单个临时存储上限" required>
+          <el-input-number v-model="form.ephemeral_storage_mi" :min="1" :step="100" :precision="0" />
+          <span class="unit">MiB</span>
+          <span class="small muted" style="margin-left: 10px">临时环境 Pod 使用 ephemeral-storage 限制，超额可能被强制重启</span>
+        </el-form-item>
         <el-form-item label="存储类">
           <el-tag>{{ overview.storage_class || '-' }}</el-tag>
           <span class="small muted" style="margin-left: 10px">科研环境 PVC 使用的 StorageClass（部署时配置）</span>
@@ -49,7 +54,7 @@ import { cpuCores, memGiB, gi } from '@/utils'
 const loading = ref(false)
 const saving = ref(false)
 const overview = ref({})
-const form = reactive({ cpu_cores: 8, mem_gib: 16, storage_gib: 500 })
+const form = reactive({ cpu_cores: 8, mem_gib: 16, storage_gib: 500, ephemeral_storage_mi: 500 })
 
 async function load(silent = false) {
   if (!silent) loading.value = true
@@ -59,6 +64,7 @@ async function load(silent = false) {
     form.cpu_cores = Number(l.cpu_milli) / 1000
     form.mem_gib = Number(l.mem_mi) / 1024
     form.storage_gib = Number(l.storage_gi)
+    form.ephemeral_storage_mi = Number(l.ephemeral_storage_mi) || 500
   } finally {
     if (!silent) loading.value = false
   }
@@ -70,7 +76,8 @@ async function save() {
     await api.put('/admin/settings', {
       cpu_milli: Math.round(Number(form.cpu_cores) * 1000),
       mem_mi: Math.round(Number(form.mem_gib) * 1024),
-      storage_gi: Math.round(Number(form.storage_gib))
+      storage_gi: Math.round(Number(form.storage_gib)),
+      ephemeral_storage_mi: Math.round(Number(form.ephemeral_storage_mi))
     })
     ElMessage.success('平台资源上限已更新')
     await load()

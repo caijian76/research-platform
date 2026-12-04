@@ -205,7 +205,8 @@ CREATE TABLE IF NOT EXISTS settings (
 	id INT PRIMARY KEY DEFAULT 1,
 	cpu_milli BIGINT NOT NULL DEFAULT 0,
 	mem_mi BIGINT NOT NULL DEFAULT 0,
-	storage_gi BIGINT NOT NULL DEFAULT 0
+	storage_gi BIGINT NOT NULL DEFAULT 0,
+	ephemeral_storage_mi BIGINT NOT NULL DEFAULT 500
 );
 INSERT INTO settings (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -256,6 +257,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 		`UPDATE templates SET category_id=(SELECT id FROM template_categories WHERE code='os') WHERE category_id IS NULL`,
 		`ALTER TABLE templates ALTER COLUMN category_id SET NOT NULL`,
 		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='templates_category_id_fkey') THEN ALTER TABLE templates ADD CONSTRAINT templates_category_id_fkey FOREIGN KEY (category_id) REFERENCES template_categories(id) ON DELETE RESTRICT; END IF; END $$`,
+		`ALTER TABLE settings ADD COLUMN IF NOT EXISTS ephemeral_storage_mi BIGINT NOT NULL DEFAULT 500`,
 	}
 	for _, q := range migrations {
 		if _, err := d.pool.Exec(ctx, q); err != nil {
@@ -1289,12 +1291,12 @@ func (d *DB) CountEnvironments(ctx context.Context) (int, int, error) {
 
 func (d *DB) GetPlatformLimits(ctx context.Context) (models.PlatformLimits, error) {
 	var l models.PlatformLimits
-	err := d.pool.QueryRow(ctx, `SELECT cpu_milli,mem_mi,storage_gi FROM settings WHERE id=1`).Scan(&l.CPUMilli, &l.MemMi, &l.StorageGi)
+	err := d.pool.QueryRow(ctx, `SELECT cpu_milli,mem_mi,storage_gi,ephemeral_storage_mi FROM settings WHERE id=1`).Scan(&l.CPUMilli, &l.MemMi, &l.StorageGi, &l.EphemeralStorageMi)
 	return l, err
 }
 
 func (d *DB) SetPlatformLimits(ctx context.Context, l models.PlatformLimits) error {
-	_, err := d.pool.Exec(ctx, `UPDATE settings SET cpu_milli=$1,mem_mi=$2,storage_gi=$3 WHERE id=1`, l.CPUMilli, l.MemMi, l.StorageGi)
+	_, err := d.pool.Exec(ctx, `UPDATE settings SET cpu_milli=$1,mem_mi=$2,storage_gi=$3,ephemeral_storage_mi=$4 WHERE id=1`, l.CPUMilli, l.MemMi, l.StorageGi, l.EphemeralStorageMi)
 	return err
 }
 

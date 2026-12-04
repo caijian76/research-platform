@@ -15,6 +15,11 @@ import (
 
 func (s *Server) syncEnv(r *http.Request, e *models.Environment) {
 	status, msg := s.kube.SyncEnvironment(r.Context(), e)
+	// 超限驱逐视同被动停止，同步 desired_state 以释放 CPU/内存配额。
+	if status == "evicted" && e.DesiredState == "running" {
+		_ = s.db.UpdateEnvDesired(r.Context(), e.ID, "stopped")
+		e.DesiredState = "stopped"
+	}
 	if status != e.Status || msg != e.StatusMessage {
 		_ = s.db.UpdateEnvStatus(r.Context(), e.ID, status, msg)
 		e.Status, e.StatusMessage = status, msg
@@ -1021,6 +1026,10 @@ func (s *Server) handleStartEnvironment(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.applyEphemeralStorage(r.Context(), env); err != nil {
+		writeError(w, http.StatusInternalServerError, "读取临时存储上限失败: "+err.Error())
+		return
+	}
 	sshPass, _ := s.auth.Decrypt(env.SSHPasswordEnc)
 	vncPass := ""
 	if env.Graphical {
@@ -1052,6 +1061,10 @@ func (s *Server) handleRestartEnvironment(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.applyEphemeralStorage(r.Context(), env); err != nil {
+		writeError(w, http.StatusInternalServerError, "读取临时存储上限失败: "+err.Error())
+		return
+	}
 	sshPass, _ := s.auth.Decrypt(env.SSHPasswordEnc)
 	vncPass := ""
 	if env.Graphical {
@@ -1076,10 +1089,29 @@ func (s *Server) handleRestartEnvironment(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, s.envView(r, env, true))
 }
 
+// applyEphemeralStorage loads the platform-wide ephemeral-storage cap for
+// non-persistent environments. Pod resource limits cannot be edited in place,
+// so the value is applied on every start/restart.
+func (s *Server) applyEphemeralStorage(ctx context.Context, env *models.Environment) error {
+	if env.RootPV {
+		return nil
+	}
+	limits, err := s.db.GetPlatformLimits(ctx)
+	if err != nil {
+		return err
+	}
+	if limits.EphemeralStorageMi <= 0 {
+		return fmt.Errorf("平台未配置单个临时存储上限")
+	}
+	env.EphemeralStorageMi = limits.EphemeralStorageMi
+	return nil
+}
+
 // checkRunningCapacity ensures starting a stopped environment will not push the
 // owner's or the unit's running pod requests over their limits.
 func (s *Server) checkRunningCapacity(ctx context.Context, env *models.Environment) error {
-	if env.DesiredState == "running" {
+	// 已驱逐但尚未同步 desired_state 的环境也要重新校验容量。
+	if env.DesiredState == "running" && env.Status != "evicted" {
 		return nil
 	}
 	unit, err := s.db.GetUnit(ctx, env.UnitID)

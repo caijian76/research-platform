@@ -129,7 +129,7 @@
         </div>
         <div class="tpl-custom-actions">
           <el-button size="small" plain @click="addCustomService"><el-icon><Plus /></el-icon>&nbsp;添加自定义服务</el-button>
-          <span class="tpl-svc-empty">服务名称与容器端口，最多 20 个</span>
+          <span class="tpl-svc-empty">名称支持字母、数字、点、下划线、连字符（≤40 字）；端口不能与系统服务冲突；最多 20 个</span>
         </div>
         <div class="tpl-section-title">状态</div>
         <div class="tpl-svc">
@@ -174,6 +174,13 @@ const fixedServices = [
   { key: 'coder_enabled', portKey: 'coder_port', label: 'Coder Server' },
   { key: 'jupyter_enabled', portKey: 'jupyter_port', label: 'Jupyter' }
 ]
+const SERVICE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
+const RESERVED_SERVICE_NAMES = {
+  ssh: 'SSH', sshd: 'SSH',
+  vnc: 'noVNC', novnc: 'noVNC', websockify: 'noVNC',
+  coder: 'Coder', codeserver: 'Coder',
+  jupyter: 'Jupyter'
+}
 
 function addCustomService() {
   form.customServices.push({ name: '', port: 8080, description: '' })
@@ -245,14 +252,29 @@ async function save() {
   const services = []
   const seenNames = new Set()
   const seenPorts = new Set()
+  const systemPorts = {
+    [Number(form.ssh_port)]: 'SSH',
+    [Number(form.vnc_port)]: 'noVNC',
+    [Number(form.coder_port)]: 'Coder',
+    [Number(form.jupyter_port)]: 'Jupyter'
+  }
   for (const s of form.customServices) {
     const name = (s.name || '').trim()
     if (!name) {
       ElMessage.warning('自定义服务名称不能为空')
       return
     }
-    if (/[,\r\n]/.test(name)) {
-      ElMessage.warning(`自定义服务名称不能包含逗号或换行：${name}`)
+    if (name.length > 40) {
+      ElMessage.warning(`自定义服务名称不能超过 40 个字符：${name}`)
+      return
+    }
+    if (!SERVICE_NAME_RE.test(name)) {
+      ElMessage.warning(`自定义服务名称只能包含字母、数字、点、下划线、连字符，且以字母或数字开头：${name}`)
+      return
+    }
+    const key = name.toLowerCase()
+    if (RESERVED_SERVICE_NAMES[key]) {
+      ElMessage.warning(`自定义服务名称与系统内置服务冲突：${RESERVED_SERVICE_NAMES[key]}`)
       return
     }
     const port = Number(s.port)
@@ -260,7 +282,10 @@ async function save() {
       ElMessage.warning(`自定义服务「${name}」端口需在 1-65535 之间`)
       return
     }
-    const key = name.toLowerCase()
+    if (systemPorts[port]) {
+      ElMessage.warning(`自定义服务端口 ${port} 与系统 ${systemPorts[port]} 端口冲突`)
+      return
+    }
     if (seenNames.has(key)) {
       ElMessage.warning(`自定义服务名称重复：${name}`)
       return

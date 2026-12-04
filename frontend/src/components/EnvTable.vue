@@ -41,14 +41,14 @@
       </el-table-column>
       <el-table-column label="操作" width="240" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="row.desired_state === 'running' && row.status !== 'stopped'" link type="danger" @click="confirmStop(row)">停止</el-button>
+          <el-button v-if="row.desired_state === 'running' && !isStoppedStatus(row.status)" link type="danger" @click="confirmStop(row)">停止</el-button>
           <el-button v-else link type="success" @click="act(row, 'start', '正在启动')">启动</el-button>
           <el-button link type="primary" :disabled="row.status !== 'running'" @click="openConnect(row)">连接</el-button>
           <el-dropdown class="more-dropdown" trigger="click" @command="(cmd) => onMore(row, cmd)">
             <el-button link>更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="edit" :disabled="row.status !== 'stopped'">编辑</el-dropdown-item>
+                <el-dropdown-item command="edit" :disabled="!isStoppedStatus(row.status)">编辑</el-dropdown-item>
                 <el-dropdown-item command="ports">端口</el-dropdown-item>
                 <el-dropdown-item command="snapshots" :disabled="!row.rootpv">快照</el-dropdown-item>
                 <el-dropdown-item command="remove" divided>删除</el-dropdown-item>
@@ -171,7 +171,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { useAuth } from '@/stores/auth'
-import { SERVICE_PW_RE, cpuCores, memGiB, gi, statusOf, fmtTime } from '@/utils'
+import { SERVICE_PW_RE, cpuCores, memGiB, gi, statusOf, isStoppedStatus, fmtTime } from '@/utils'
 import EnvConnectDialog from './EnvConnectDialog.vue'
 import EnvPortsDialog from './EnvPortsDialog.vue'
 import SnapshotDialog from './SnapshotDialog.vue'
@@ -269,7 +269,7 @@ async function loadOwnerQuota(row) {
 }
 
 async function openEdit(row) {
-  if (row.status !== 'stopped') {
+  if (!isStoppedStatus(row.status)) {
     ElMessage.warning('只能在环境停止后编辑')
     return
   }

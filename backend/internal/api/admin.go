@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"research-platform/backend/internal/models"
@@ -343,6 +344,20 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request, u 
 	writeJSON(w, http.StatusOK, map[string]string{"message": "模板已删除"})
 }
 
+var customServiceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// 内置服务由工作区镜像的 SERVICES 机制管理，自定义服务不能与之重名。
+var reservedServiceNames = map[string]string{
+	"ssh":        "SSH",
+	"sshd":       "SSH",
+	"vnc":        "noVNC",
+	"novnc":      "noVNC",
+	"websockify": "noVNC",
+	"coder":      "Coder",
+	"codeserver": "Coder",
+	"jupyter":    "Jupyter",
+}
+
 func validateTemplate(t models.Template) string {
 	if t.CategoryID <= 0 {
 		return "请选择模板类别"
@@ -366,6 +381,19 @@ func validateTemplate(t models.Template) string {
 	if len(t.Services) > 20 {
 		return "自定义服务最多 20 个"
 	}
+	systemPorts := map[int32]string{}
+	if t.SSHPort > 0 {
+		systemPorts[t.SSHPort] = "SSH"
+	}
+	if t.VNCPort > 0 {
+		systemPorts[t.VNCPort] = "noVNC"
+	}
+	if t.CoderPort > 0 {
+		systemPorts[t.CoderPort] = "Coder"
+	}
+	if t.JupyterPort > 0 {
+		systemPorts[t.JupyterPort] = "Jupyter"
+	}
 	seenName := map[string]bool{}
 	seenPort := map[int32]bool{}
 	for _, svc := range t.Services {
@@ -373,16 +401,25 @@ func validateTemplate(t models.Template) string {
 		if name == "" {
 			return "自定义服务名称不能为空"
 		}
-		if strings.ContainsAny(name, ",\r\n") {
-			return "自定义服务名称不能包含逗号或换行"
+		if len([]rune(name)) > 40 {
+			return "自定义服务名称不能超过 40 个字符：" + name
+		}
+		if !customServiceNameRe.MatchString(name) {
+			return "自定义服务名称只能包含字母、数字、点、下划线、连字符，且以字母或数字开头：" + name
+		}
+		key := strings.ToLower(name)
+		if label, ok := reservedServiceNames[key]; ok {
+			return "自定义服务名称与系统内置服务冲突：" + label
 		}
 		if svc.Port <= 0 || svc.Port > 65535 {
 			return "自定义服务端口必须在 1-65535 之间"
 		}
+		if label, ok := systemPorts[svc.Port]; ok {
+			return fmt.Sprintf("自定义服务端口 %d 与系统 %s 端口冲突", svc.Port, label)
+		}
 		if len([]rune(strings.TrimSpace(svc.Description))) > 200 {
 			return "自定义服务描述不能超过 200 个字符"
 		}
-		key := strings.ToLower(name)
 		if seenName[key] {
 			return "自定义服务名称重复：" + name
 		}

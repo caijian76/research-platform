@@ -149,6 +149,7 @@ type Environment struct {
 	UnitSlug           string        `json:"unit_slug,omitempty"`
 	Username           string        `json:"username,omitempty"`
 	TemplateName       string        `json:"template_name,omitempty"`
+	EphemeralStorageMi int64         `json:"-"`
 	TemplateGraphical  *bool         `json:"template_graphical"`
 	TemplateCoder      *bool         `json:"template_coder_enabled"`
 	TemplateJupyter    *bool         `json:"template_jupyter_enabled"`
@@ -249,9 +250,10 @@ type Usage struct {
 }
 
 type PlatformLimits struct {
-	CPUMilli  int64 `json:"cpu_milli"`
-	MemMi     int64 `json:"mem_mi"`
-	StorageGi int64 `json:"storage_gi"`
+	CPUMilli           int64 `json:"cpu_milli"`
+	MemMi              int64 `json:"mem_mi"`
+	StorageGi          int64 `json:"storage_gi"`
+	EphemeralStorageMi int64 `json:"ephemeral_storage_mi"`
 }
 
 type NodeInfo struct {

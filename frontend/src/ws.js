@@ -10,6 +10,7 @@ let reconnectTimer = null
 let reconnectDelay = 1000
 const listeners = new Set() // { scopes:Set, handler:Function }
 let everConnected = false
+const FULL_REFRESH_SCOPES = ['environments', 'env', 'ports', 'snapshots', 'unit', 'units', 'overview', 'templates', 'users', 'settings', 'audit']
 
 function wsURL() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -38,7 +39,7 @@ function connect() {
     reconnectDelay = 1000
     if (everConnected) {
       // 重连成功后广播一次全量刷新，兜底断线期间错过的信号。
-      dispatch(['environments', 'env', 'ports', 'snapshots', 'unit', 'units', 'overview', 'templates', 'users', 'settings', 'audit'])
+      dispatch(FULL_REFRESH_SCOPES)
     }
     everConnected = true
   }
@@ -69,6 +70,13 @@ function dispatch(scopes) {
       try { l.handler() } catch (err) { console.error('[ws] handler error', err) }
     }
   }
+}
+
+// 页面不可见期间各页面会忽略变更信号，切回时补一次全量刷新。
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') dispatch(FULL_REFRESH_SCOPES)
+  })
 }
 
 /** 使用当前登录 token 建立连接（幂等）。应在登录后调用。 */

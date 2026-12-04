@@ -15,6 +15,7 @@ export const statusMap = {
   starting: { type: 'warning', label: '启动中' },
   pending: { type: 'info', label: '等待中' },
   stopped: { type: 'info', label: '已停止' },
+  evicted: { type: 'danger', label: '超限停止' },
   error: { type: 'danger', label: '异常' },
   creating: { type: 'warning', label: '创建中' }
 }
@@ -22,6 +23,9 @@ export const statusMap = {
 export function statusOf(status) {
   return statusMap[status] || { type: 'info', label: status || '未知' }
 }
+
+// 超限驱逐后 Pod 已停止，操作上按停止态处理（可启动、可编辑）。
+export const isStoppedStatus = (status) => status === 'stopped' || status === 'evicted'
 
 export async function copyText(text) {
   try {
