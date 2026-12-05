@@ -335,7 +335,7 @@ kubectl -n research-system rollout restart deployment/research-platform
 | `VNC_GEOMETRY` | 图形分辨率，默认 `1440x900` |
 | `CODESERVER_PW` | Coder Server 密码（仅启用时） |
 | `JUPYTER_PW` | Jupyter 密码 / token（仅启用时） |
-| `SERVICES` | 需要启动的服务，按开关组合：`sshd`、`vnc,websockify`、`codeserver`、`jupyter`，并追加该环境保存的自定义服务名称，用逗号连接（如 `sshd,vnc,websockify,codeserver,jupyter,myapp`） |
+| `SERVICES` | 需要启动的服务，按开关组合：`sshd`、`vnc,websockify`、`codeserver`、`jupyter`，并追加该环境保存的自定义服务名称（统一转为小写），用逗号连接（如 `sshd,vnc,websockify,codeserver,jupyter,myapp`） |
 | `WORKSPACE_NAME` | 主机名（即环境名称，同时是 Pod 名称） |
 
 镜像约定：
@@ -366,7 +366,7 @@ RootPV 环境会：
 3. 由 RootPV 控制器依据上述注解，将 PVC 内容作为容器的持久化根文件系统；
 4. RootPV 环境同时设置 `nodeSelector: openfuyao.cn/persistent-rootfs=true`，调度到支持 RootPV 的节点。
 
-临时环境不创建 PVC，Pod 删除后数据丢失。
+临时环境不创建 PVC，Pod 删除后数据即还原、用户数据丢失。平台按全局设置的单个临时存储上限（`ephemeral-storage`）限制临时环境，超额可能被强制停止。
 
 ---
 

@@ -439,7 +439,7 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 			continue
 		}
 		seenServices[key] = true
-		services += "," + name
+		services += "," + key
 	}
 	envVars = append(envVars,
 		corev1.EnvVar{Name: "SERVICES", Value: services},

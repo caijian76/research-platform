@@ -68,7 +68,7 @@
               <el-radio v-if="selectedTemplate.ephemeral" :value="false">
                 临时
                 <el-tooltip placement="top" effect="light">
-                  <template #content>临时存储限制为 {{ ephemeralStorageMi }}MiB，如超额，环境可能被强制重启</template>
+                  <template #content>临时模式，环境停止后数据即还原，用户数据丢失。临时存储限制为 {{ ephemeralStorageMi }}MiB，如超额，环境可能被强制停止</template>
                   <el-icon class="mode-help"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </el-radio>
