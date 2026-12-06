@@ -188,6 +188,19 @@ CREATE TABLE IF NOT EXISTS env_services (
 );
 CREATE INDEX IF NOT EXISTS idx_env_service_env ON env_services(env_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_env_service_name ON env_services(env_id, lower(name));
+CREATE TABLE IF NOT EXISTS shared_storages (
+	id BIGSERIAL PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	unit_id BIGINT NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	pvc_name TEXT NOT NULL,
+	namespace TEXT NOT NULL,
+	size_gi BIGINT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_shared_storage_unit ON shared_storages(unit_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_storage_user_name ON shared_storages(user_id, lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_storage_pvc ON shared_storages(namespace, pvc_name);
 CREATE TABLE IF NOT EXISTS snapshots (
 	id BIGSERIAL PRIMARY KEY,
 	env_id BIGINT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
@@ -258,6 +271,10 @@ func (d *DB) Migrate(ctx context.Context) error {
 		`ALTER TABLE templates ALTER COLUMN category_id SET NOT NULL`,
 		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='templates_category_id_fkey') THEN ALTER TABLE templates ADD CONSTRAINT templates_category_id_fkey FOREIGN KEY (category_id) REFERENCES template_categories(id) ON DELETE RESTRICT; END IF; END $$`,
 		`ALTER TABLE settings ADD COLUMN IF NOT EXISTS ephemeral_storage_mi BIGINT NOT NULL DEFAULT 500`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shared_storage_id BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shared_pvc_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shared_mount_path TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environments ADD COLUMN IF NOT EXISTS shared_read_only BOOLEAN NOT NULL DEFAULT TRUE`,
 	}
 	for _, q := range migrations {
 		if _, err := d.pool.Exec(ctx, q); err != nil {
@@ -498,7 +515,8 @@ func (d *DB) ListUnits(ctx context.Context) ([]models.UnitView, error) {
 		(SELECT count(*) FROM environments e WHERE e.unit_id=u.id),
 		COALESCE((SELECT sum(e.cpu_milli) FROM environments e WHERE e.unit_id=u.id AND e.desired_state='running'),0),
 		COALESCE((SELECT sum(e.mem_mi) FROM environments e WHERE e.unit_id=u.id AND e.desired_state='running'),0),
-		COALESCE((SELECT sum(e.storage_gi) FROM environments e WHERE e.unit_id=u.id),0),
+		COALESCE((SELECT sum(e.storage_gi) FROM environments e WHERE e.unit_id=u.id),0)
+			+COALESCE((SELECT sum(s.size_gi) FROM shared_storages s WHERE s.unit_id=u.id),0),
 		COALESCE((SELECT sum(m.storage_gi) FROM memberships m WHERE m.unit_id=u.id),0)
 		FROM units u ORDER BY u.id`)
 	if err != nil {
@@ -548,7 +566,8 @@ func (d *DB) ListMembers(ctx context.Context, unitID int64) ([]models.Membership
 		u.username,u.display_name,u.disabled,
 		COALESCE((SELECT sum(e.cpu_milli) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id AND e.desired_state='running'),0),
 		COALESCE((SELECT sum(e.mem_mi) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id AND e.desired_state='running'),0),
-		COALESCE((SELECT sum(e.storage_gi) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id),0),
+		COALESCE((SELECT sum(e.storage_gi) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id),0)
+			+COALESCE((SELECT sum(s.size_gi) FROM shared_storages s WHERE s.unit_id=m.unit_id AND s.user_id=m.user_id),0),
 		(SELECT count(*) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id)
 		FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.unit_id=$1 ORDER BY m.id`, unitID)
 	if err != nil {
@@ -610,7 +629,8 @@ func (d *DB) ListUserMemberships(ctx context.Context, userID int64) ([]models.Me
 		un.name,un.slug,
 		COALESCE((SELECT sum(e.cpu_milli) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id AND e.desired_state='running'),0),
 		COALESCE((SELECT sum(e.mem_mi) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id AND e.desired_state='running'),0),
-		COALESCE((SELECT sum(e.storage_gi) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id),0),
+		COALESCE((SELECT sum(e.storage_gi) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id),0)
+			+COALESCE((SELECT sum(s.size_gi) FROM shared_storages s WHERE s.unit_id=m.unit_id AND s.user_id=m.user_id),0),
 		(SELECT count(*) FROM environments e WHERE e.unit_id=m.unit_id AND e.user_id=m.user_id)
 		FROM memberships m JOIN units un ON un.id=m.unit_id WHERE m.user_id=$1 ORDER BY m.id`, userID)
 	if err != nil {
@@ -806,14 +826,16 @@ func (d *DB) DeleteTemplate(ctx context.Context, id int64) error {
 
 const envCols = `id,name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,coder_service,jupyter_service,image,
 	cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,node_port_ssh,node_port_vnc,node_port_coder,node_port_jupyter,ssh_user,
-	ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,created_at,updated_at,template_graphical,template_coder_enabled,template_jupyter_enabled`
+	ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,created_at,updated_at,template_graphical,template_coder_enabled,template_jupyter_enabled,
+	shared_storage_id,shared_pvc_name,shared_mount_path,shared_read_only`
 
 func scanEnv(row pgx.Row) (*models.Environment, error) {
 	var e models.Environment
 	err := row.Scan(&e.ID, &e.Name, &e.UnitID, &e.UserID, &e.TemplateID, &e.Namespace, &e.PodName, &e.PVCName, &e.SSHService, &e.VNCService, &e.CoderService, &e.JupyterService, &e.Image,
 		&e.CPUMilli, &e.MemMi, &e.StorageGi, &e.RootPV, &e.Graphical, &e.CoderEnabled, &e.JupyterEnabled, &e.ShmEnabled, &e.ShmMi, &e.SSHPort, &e.VNCPort, &e.CoderPort, &e.JupyterPort, &e.NodePortSSH, &e.NodePortVNC, &e.NodePortCoder, &e.NodePortJupyter, &e.SSHUser,
 		&e.SSHPasswordEnc, &e.VNCPasswordEnc, &e.CoderPasswordEnc, &e.JupyterPasswordEnc, &e.DesiredState, &e.Status, &e.StatusMessage, &e.CreatedAt, &e.UpdatedAt,
-		&e.TemplateGraphical, &e.TemplateCoder, &e.TemplateJupyter)
+		&e.TemplateGraphical, &e.TemplateCoder, &e.TemplateJupyter,
+		&e.SharedStorageID, &e.SharedPVCName, &e.SharedMountPath, &e.SharedReadOnly)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -831,13 +853,15 @@ func (d *DB) CreateEnvironment(ctx context.Context, e *models.Environment) (*mod
 	defer tx.Rollback(ctx)
 	env, err := scanEnv(tx.QueryRow(ctx, `INSERT INTO environments
 		(name,unit_id,user_id,template_id,namespace,pod_name,pvc_name,ssh_service,vnc_service,coder_service,jupyter_service,image,
-		cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,ssh_user,ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,template_graphical,template_coder_enabled,template_jupyter_enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)
+		cpu_milli,mem_mi,storage_gi,rootpv,graphical,coder_enabled,jupyter_enabled,shm_enabled,shm_mi,ssh_port,vnc_port,coder_port,jupyter_port,ssh_user,ssh_password_enc,vnc_password_enc,coder_password_enc,jupyter_password_enc,desired_state,status,status_message,template_graphical,template_coder_enabled,template_jupyter_enabled,
+		shared_storage_id,shared_pvc_name,shared_mount_path,shared_read_only)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40)
 		RETURNING `+envCols,
 		e.Name, e.UnitID, e.UserID, e.TemplateID, e.Namespace, e.PodName, e.PVCName, e.SSHService, e.VNCService, e.CoderService, e.JupyterService, e.Image,
 		e.CPUMilli, e.MemMi, e.StorageGi, e.RootPV, e.Graphical, e.CoderEnabled, e.JupyterEnabled, e.ShmEnabled, e.ShmMi, e.SSHPort, e.VNCPort, e.CoderPort, e.JupyterPort,
 		e.SSHUser, e.SSHPasswordEnc, e.VNCPasswordEnc, e.CoderPasswordEnc, e.JupyterPasswordEnc, e.DesiredState, e.Status, e.StatusMessage,
-		e.TemplateGraphical, e.TemplateCoder, e.TemplateJupyter))
+		e.TemplateGraphical, e.TemplateCoder, e.TemplateJupyter,
+		e.SharedStorageID, e.SharedPVCName, e.SharedMountPath, e.SharedReadOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -857,6 +881,12 @@ func (d *DB) GetEnvironment(ctx context.Context, id int64) (*models.Environment,
 	}
 	if e.Services, err = d.listEnvServices(ctx, id); err != nil {
 		return nil, err
+	}
+	if e.SharedStorageID > 0 {
+		var name string
+		if err := d.pool.QueryRow(ctx, `SELECT name FROM shared_storages WHERE id=$1`, e.SharedStorageID).Scan(&name); err == nil {
+			e.SharedStorageName = name
+		}
 	}
 	return e, nil
 }
@@ -968,6 +998,7 @@ func (d *DB) ListEnvironmentsWithNames(ctx context.Context, unitID, userID int64
 	unitIDs := map[int64]struct{}{}
 	userIDs := map[int64]struct{}{}
 	tplIDs := map[int64]struct{}{}
+	storageIDs := map[int64]struct{}{}
 	for _, e := range list {
 		unitIDs[e.UnitID] = struct{}{}
 		if e.UserID > 0 {
@@ -975,6 +1006,9 @@ func (d *DB) ListEnvironmentsWithNames(ctx context.Context, unitID, userID int64
 		}
 		if e.TemplateID > 0 {
 			tplIDs[e.TemplateID] = struct{}{}
+		}
+		if e.SharedStorageID > 0 {
+			storageIDs[e.SharedStorageID] = struct{}{}
 		}
 	}
 
@@ -1021,6 +1055,20 @@ func (d *DB) ListEnvironmentsWithNames(ctx context.Context, unitID, userID int64
 		}
 	}
 
+	storageNames := map[int64]string{}
+	if ids := keysOf(storageIDs); len(ids) > 0 {
+		if rows, err := d.pool.Query(ctx, `SELECT id,name FROM shared_storages WHERE id = ANY($1)`, ids); err == nil {
+			for rows.Next() {
+				var id int64
+				var name string
+				if rows.Scan(&id, &name) == nil {
+					storageNames[id] = name
+				}
+			}
+			rows.Close()
+		}
+	}
+
 	for i := range list {
 		e := &list[i]
 		if m, ok := units[e.UnitID]; ok {
@@ -1032,6 +1080,9 @@ func (d *DB) ListEnvironmentsWithNames(ctx context.Context, unitID, userID int64
 		}
 		if name, ok := templates[e.TemplateID]; ok {
 			e.TemplateName = name
+		}
+		if name, ok := storageNames[e.SharedStorageID]; ok {
+			e.SharedStorageName = name
 		}
 	}
 	return list, nil
@@ -1063,7 +1114,8 @@ func (d *DB) UpdateEnvDesired(ctx context.Context, id int64, desired string) err
 
 func (d *DB) UpdateEnvironmentConfig(ctx context.Context, id int64, name string, cpu, mem, storage int64, graphical, coderEnabled, jupyterEnabled bool, shmEnabled bool, shmMi int64,
 	vncService string, vncPort int32, coderService string, coderPort int32, jupyterService string, jupyterPort int32,
-	sshEnc, vncEnc, coderEnc, jupyterEnc, message string, services []models.EnvService) error {
+	sshEnc, vncEnc, coderEnc, jupyterEnc, message string, services []models.EnvService,
+	sharedStorageID int64, sharedPVCName, sharedMountPath string, sharedReadOnly bool) error {
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1072,10 +1124,12 @@ func (d *DB) UpdateEnvironmentConfig(ctx context.Context, id int64, name string,
 	if _, err := tx.Exec(ctx, `UPDATE environments SET
 		name=$2,cpu_milli=$3,mem_mi=$4,storage_gi=$5,graphical=$6,coder_enabled=$7,jupyter_enabled=$8,shm_enabled=$9,shm_mi=$10,
 		vnc_service=$11,vnc_port=$12,coder_service=$13,coder_port=$14,jupyter_service=$15,jupyter_port=$16,
-		ssh_password_enc=$17,vnc_password_enc=$18,coder_password_enc=$19,jupyter_password_enc=$20,status_message=$21,updated_at=now()
+		ssh_password_enc=$17,vnc_password_enc=$18,coder_password_enc=$19,jupyter_password_enc=$20,status_message=$21,updated_at=now(),
+		shared_storage_id=$22,shared_pvc_name=$23,shared_mount_path=$24,shared_read_only=$25
 		WHERE id=$1`,
 		id, name, cpu, mem, storage, graphical, coderEnabled, jupyterEnabled, shmEnabled, shmMi,
-		vncService, vncPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message); err != nil {
+		vncService, vncPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message,
+		sharedStorageID, sharedPVCName, sharedMountPath, sharedReadOnly); err != nil {
 		return err
 	}
 	if err := setEnvServicesTx(ctx, tx, id, services); err != nil {
@@ -1167,6 +1221,97 @@ func (d *DB) ListAllEnvPorts(ctx context.Context) ([]models.EnvPort, error) {
 		out = append(out, *p)
 	}
 	return out, rows.Err()
+}
+
+// ---------- shared storages ----------
+
+const sharedStorageCols = `id,user_id,unit_id,name,pvc_name,namespace,size_gi,created_at`
+
+func scanSharedStorage(row pgx.Row) (*models.SharedStorage, error) {
+	var s models.SharedStorage
+	err := row.Scan(&s.ID, &s.UserID, &s.UnitID, &s.Name, &s.PVCName, &s.Namespace, &s.SizeGi, &s.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (d *DB) ListSharedStoragesByUser(ctx context.Context, userID int64) ([]models.SharedStorage, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+sharedStorageCols+` FROM shared_storages WHERE user_id=$1 ORDER BY id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.SharedStorage{}
+	for rows.Next() {
+		s, err := scanSharedStorage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *s)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) GetSharedStorage(ctx context.Context, id int64) (*models.SharedStorage, error) {
+	return scanSharedStorage(d.pool.QueryRow(ctx, `SELECT `+sharedStorageCols+` FROM shared_storages WHERE id=$1`, id))
+}
+
+func (d *DB) CreateSharedStorage(ctx context.Context, s *models.SharedStorage) (*models.SharedStorage, error) {
+	return scanSharedStorage(d.pool.QueryRow(ctx, `INSERT INTO shared_storages (user_id,unit_id,name,pvc_name,namespace,size_gi)
+		VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+sharedStorageCols,
+		s.UserID, s.UnitID, s.Name, s.PVCName, s.Namespace, s.SizeGi))
+}
+
+func (d *DB) DeleteSharedStorageRow(ctx context.Context, id int64) error {
+	_, err := d.pool.Exec(ctx, `DELETE FROM shared_storages WHERE id=$1`, id)
+	return err
+}
+
+func (d *DB) UpdateSharedStorageSize(ctx context.Context, id, sizeGi int64) error {
+	_, err := d.pool.Exec(ctx, `UPDATE shared_storages SET size_gi=$2 WHERE id=$1`, id, sizeGi)
+	return err
+}
+
+func (d *DB) SharedStorageNameExists(ctx context.Context, userID int64, name string) (bool, error) {
+	var exists bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM shared_storages WHERE user_id=$1 AND lower(name)=lower($2))`, userID, name).Scan(&exists)
+	return exists, err
+}
+
+// SharedStoragePVCExists 判断命名空间内是否已有同名共享存储 PVC。
+func (d *DB) SharedStoragePVCExists(ctx context.Context, namespace, pvcName string) (bool, error) {
+	var exists bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM shared_storages WHERE namespace=$1 AND pvc_name=$2)`, namespace, pvcName).Scan(&exists)
+	return exists, err
+}
+
+// EnvironmentPVCExists 判断命名空间内是否已有同名的环境根文件系统 PVC。
+func (d *DB) EnvironmentPVCExists(ctx context.Context, namespace, pvcName string) (bool, error) {
+	var exists bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM environments WHERE namespace=$1 AND pvc_name=$2)`, namespace, pvcName).Scan(&exists)
+	return exists, err
+}
+
+func (d *DB) CountEnvironmentsUsingSharedStorage(ctx context.Context, id int64) (int, error) {
+	var n int
+	err := d.pool.QueryRow(ctx, `SELECT count(*) FROM environments WHERE shared_storage_id=$1`, id).Scan(&n)
+	return n, err
+}
+
+func (d *DB) CountSharedStoragesByUser(ctx context.Context, unitID, userID int64) (int, error) {
+	var n int
+	err := d.pool.QueryRow(ctx, `SELECT count(*) FROM shared_storages WHERE unit_id=$1 AND user_id=$2`, unitID, userID).Scan(&n)
+	return n, err
+}
+
+func (d *DB) CountSharedStoragesByUnit(ctx context.Context, unitID int64) (int, error) {
+	var n int
+	err := d.pool.QueryRow(ctx, `SELECT count(*) FROM shared_storages WHERE unit_id=$1`, unitID).Scan(&n)
+	return n, err
 }
 
 // ---------- snapshots ----------
@@ -1266,7 +1411,8 @@ func (d *DB) UsageByUnit(ctx context.Context, unitID int64) (models.Usage, error
 	err := d.pool.QueryRow(ctx, `SELECT
 		COALESCE(sum(cpu_milli) FILTER (WHERE desired_state='running'),0),
 		COALESCE(sum(mem_mi) FILTER (WHERE desired_state='running'),0),
-		COALESCE(sum(storage_gi),0),count(*)
+		COALESCE(sum(storage_gi),0) + COALESCE((SELECT sum(size_gi) FROM shared_storages WHERE unit_id=$1),0),
+		count(*)
 		FROM environments WHERE unit_id=$1`, unitID).Scan(&u.CPUMilli, &u.MemMi, &u.StorageGi, &u.EnvCount)
 	return u, err
 }
@@ -1276,7 +1422,8 @@ func (d *DB) UsageByUser(ctx context.Context, unitID, userID int64) (models.Usag
 	err := d.pool.QueryRow(ctx, `SELECT
 		COALESCE(sum(cpu_milli) FILTER (WHERE desired_state='running'),0),
 		COALESCE(sum(mem_mi) FILTER (WHERE desired_state='running'),0),
-		COALESCE(sum(storage_gi),0),count(*)
+		COALESCE(sum(storage_gi),0) + COALESCE((SELECT sum(size_gi) FROM shared_storages WHERE unit_id=$1 AND user_id=$2),0),
+		count(*)
 		FROM environments WHERE unit_id=$1 AND user_id=$2`, unitID, userID).Scan(&u.CPUMilli, &u.MemMi, &u.StorageGi, &u.EnvCount)
 	return u, err
 }

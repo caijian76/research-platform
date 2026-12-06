@@ -36,26 +36,28 @@ import (
 )
 
 const (
-	EnvLabel       = "research-env"
-	PlatformLabel  = "research-platform"
-	UnitLabel      = "research-unit"
-	UserLabel      = "research-user"
-	QuotaName      = "research-unit-quota"
-	LimitRangeName = "research-unit-limits"
-	HeadlessLabel  = "research-headless"
-	rootPVNodeKey  = "openfuyao.cn/persistent-rootfs"
+	EnvLabel           = "research-env"
+	PlatformLabel      = "research-platform"
+	UnitLabel          = "research-unit"
+	UserLabel          = "research-user"
+	QuotaName          = "research-unit-quota"
+	LimitRangeName     = "research-unit-limits"
+	HeadlessLabel      = "research-headless"
+	SharedStorageLabel = "research-shared-storage"
+	rootPVNodeKey      = "openfuyao.cn/persistent-rootfs"
 )
 
 type Client struct {
-	cs           kubernetes.Interface
-	dyn          dynamic.Interface
-	cfg          *rest.Config
-	storageClass string
-	publicHost   string
-	unitNSPrefix string
-	podFactory   informers.SharedInformerFactory
-	podLister    listersv1.PodLister
-	podInformer  cache.SharedIndexInformer
+	cs                 kubernetes.Interface
+	dyn                dynamic.Interface
+	cfg                *rest.Config
+	storageClass       string
+	sharedStorageClass string
+	publicHost         string
+	unitNSPrefix       string
+	podFactory         informers.SharedInformerFactory
+	podLister          listersv1.PodLister
+	podInformer        cache.SharedIndexInformer
 	// Pod 状态变更通知：informer 事件节流后回调上层（由上层广播 WebSocket 信号）。
 	changeMu     sync.Mutex
 	onPodChange  func()
@@ -111,7 +113,7 @@ var (
 	snapshotClassGVR = schema.GroupVersionResource{Group: "snapshot.storage.k8s.io", Version: "v1", Resource: "volumesnapshotclasses"}
 )
 
-func New(storageClass, publicHost, unitNSPrefix string) (*Client, error) {
+func New(storageClass, sharedStorageClass, publicHost, unitNSPrefix string) (*Client, error) {
 	var cfg *rest.Config
 	var err error
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
@@ -145,7 +147,7 @@ func New(storageClass, publicHost, unitNSPrefix string) (*Client, error) {
 		}))
 	podInf := factory.Core().V1().Pods()
 	return &Client{
-		cs: cs, dyn: dyn, cfg: cfg, storageClass: storageClass, publicHost: publicHost, unitNSPrefix: unitNSPrefix,
+		cs: cs, dyn: dyn, cfg: cfg, storageClass: storageClass, sharedStorageClass: sharedStorageClass, publicHost: publicHost, unitNSPrefix: unitNSPrefix,
 		podFactory: factory, podLister: podInf.Lister(), podInformer: podInf.Informer(),
 	}, nil
 }
@@ -379,6 +381,20 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: e.PVCName}},
 		})
 	}
+	if e.SharedStorageID > 0 && e.SharedPVCName != "" && e.SharedMountPath != "" {
+		volumes = append(volumes, corev1.Volume{
+			Name: "shared-storage",
+			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: e.SharedPVCName,
+				ReadOnly:  e.SharedReadOnly,
+			}},
+		})
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      "shared-storage",
+			MountPath: e.SharedMountPath,
+			ReadOnly:  e.SharedReadOnly,
+		})
+	}
 	if e.ShmEnabled && e.ShmMi > 0 {
 		shmLimit := *resource.NewQuantity(e.ShmMi*1024*1024, resource.BinarySI)
 		volumes = append(volumes, corev1.Volume{
@@ -532,6 +548,67 @@ func (c *Client) CreateEnvironment(ctx context.Context, e *models.Environment, s
 		}
 	}
 	return 0, 0, nil
+}
+
+// CreateSharedStoragePVC creates a ReadWriteMany PVC backing a user's shared storage.
+func (c *Client) CreateSharedStoragePVC(ctx context.Context, namespace, pvcName, owner string, sizeGi int64) error {
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcName,
+			Namespace: namespace,
+			Labels: map[string]string{
+				PlatformLabel:      "true",
+				SharedStorageLabel: "true",
+				UserLabel:          owner,
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+			StorageClassName: ptrString(c.sharedStorageClass),
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(sizeGi*1024*1024*1024, resource.BinarySI)},
+			},
+		},
+	}
+	if _, err := c.cs.CoreV1().PersistentVolumeClaims(namespace).Create(ctx, pvc, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("命名空间内已存在同名 PVC %s", pvcName)
+		}
+		return err
+	}
+	return nil
+}
+
+func (c *Client) DeleteSharedStoragePVC(ctx context.Context, namespace, pvcName string) error {
+	if pvcName == "" {
+		return nil
+	}
+	err := c.cs.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, pvcName, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// SharedStorageState returns bound / pending / lost / missing for a shared PVC.
+func (c *Client) SharedStorageState(ctx context.Context, namespace, pvcName string) (string, error) {
+	pvc, err := c.cs.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, pvcName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "missing", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch pvc.Status.Phase {
+	case corev1.ClaimBound:
+		return "bound", nil
+	case corev1.ClaimPending:
+		return "pending", nil
+	case corev1.ClaimLost:
+		return "lost", nil
+	default:
+		return strings.ToLower(string(pvc.Status.Phase)), nil
+	}
 }
 
 func (c *Client) ensureService(ctx context.Context, e *models.Environment, kind string, targetPort, port int32) (*corev1.Service, error) {

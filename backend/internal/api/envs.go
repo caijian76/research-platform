@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -298,7 +299,10 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		ShmMi           int64  `json:"shm_mi"`
 		RootPV          *bool  `json:"rootpv"`
 		// 仅用于选择模板中的自定义服务是否启用；缺省（nil）时全部启用。
-		Services *[]envServiceInput `json:"services"`
+		Services        *[]envServiceInput `json:"services"`
+		SharedStorageID *int64             `json:"shared_storage_id"`
+		SharedMountPath string             `json:"shared_mount_path"`
+		SharedReadOnly  *bool              `json:"shared_read_only"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -559,6 +563,40 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
+	sharedStorageID := int64(0)
+	sharedPVCName := ""
+	sharedMountPath := ""
+	sharedReadOnly := true
+	if req.SharedReadOnly != nil {
+		sharedReadOnly = *req.SharedReadOnly
+	}
+	if req.SharedStorageID != nil && *req.SharedStorageID > 0 {
+		st, err := s.db.GetSharedStorage(r.Context(), *req.SharedStorageID)
+		if err != nil || st.UserID != u.ID || st.UnitID != unit.ID {
+			writeError(w, http.StatusBadRequest, "共享存储不存在或不属于您")
+			return
+		}
+		mp, err := normalizeMountPath(req.SharedMountPath)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		sharedStorageID = st.ID
+		sharedPVCName = st.PVCName
+		sharedMountPath = mp
+	} else {
+		sharedReadOnly = true
+	}
+	if mode {
+		if taken, err := s.db.SharedStoragePVCExists(r.Context(), unit.Namespace, podName+"-rootfs"); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		} else if taken {
+			writeError(w, http.StatusConflict, "环境根文件系统 PVC 名称与共享存储冲突，请更换主机名称")
+			return
+		}
+	}
+
 	env := &models.Environment{
 		Name:               name,
 		UnitID:             unit.ID,
@@ -567,6 +605,10 @@ func (s *Server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request,
 		Namespace:          unit.Namespace,
 		PodName:            podName,
 		PVCName:            podName + "-rootfs",
+		SharedStorageID:    sharedStorageID,
+		SharedPVCName:      sharedPVCName,
+		SharedMountPath:    sharedMountPath,
+		SharedReadOnly:     sharedReadOnly,
 		SSHService:         kube.SSHServiceName(podName),
 		VNCService:         vncService,
 		CoderService:       coderService,
@@ -674,7 +716,10 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 		ShmMi           int64  `json:"shm_mi"`
 		RootPV          *bool  `json:"rootpv"`
 		// 仅在已有自定义服务中切换启用状态；缺省（nil）时保持不变。
-		Services *[]envServiceInput `json:"services"`
+		Services        *[]envServiceInput `json:"services"`
+		SharedStorageID *int64             `json:"shared_storage_id"`
+		SharedMountPath string             `json:"shared_mount_path"`
+		SharedReadOnly  *bool              `json:"shared_read_only"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -933,6 +978,44 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 		jupyterService, jupyterPort, jupyterNodePort = "", 0, 0
 	}
 
+	sharedStorageID := env.SharedStorageID
+	sharedPVCName := env.SharedPVCName
+	sharedMountPath := env.SharedMountPath
+	sharedReadOnly := env.SharedReadOnly
+	if req.SharedStorageID != nil {
+		if *req.SharedStorageID == 0 {
+			sharedStorageID, sharedPVCName, sharedMountPath, sharedReadOnly = 0, "", "", true
+		} else {
+			sameID := *req.SharedStorageID == env.SharedStorageID
+			st, err := s.db.GetSharedStorage(r.Context(), *req.SharedStorageID)
+			if err != nil || st.UserID != env.UserID || st.UnitID != env.UnitID {
+				writeError(w, http.StatusBadRequest, "共享存储不存在或不属于该环境所属用户")
+				return
+			}
+			mpSource := req.SharedMountPath
+			if strings.TrimSpace(mpSource) == "" && sameID {
+				mpSource = env.SharedMountPath
+			}
+			if strings.TrimSpace(mpSource) == "" {
+				mpSource = "/mnt/" + st.Name
+			}
+			mp, err := normalizeMountPath(mpSource)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			readOnly := true
+			if req.SharedReadOnly != nil {
+				readOnly = *req.SharedReadOnly
+			} else if sameID {
+				readOnly = env.SharedReadOnly
+			}
+			sharedStorageID, sharedPVCName, sharedMountPath, sharedReadOnly = st.ID, st.PVCName, mp, readOnly
+		}
+	} else if req.SharedReadOnly != nil && env.SharedStorageID > 0 {
+		sharedReadOnly = *req.SharedReadOnly
+	}
+
 	if env.RootPV && storage > env.StorageGi {
 		if err := s.kube.ResizePVC(r.Context(), env.Namespace, env.PVCName, storage); err != nil {
 			writeError(w, http.StatusInternalServerError, "存储扩容失败: "+err.Error())
@@ -941,7 +1024,8 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	}
 	message := "环境配置已更新，启动后生效"
 	if err := s.db.UpdateEnvironmentConfig(r.Context(), env.ID, name, req.CPUMilli, req.MemMi, storage, graphical, coderEnabled, jupyterEnabled, shmEnabled, shmMi,
-		vncService, vncContainerPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message, services); err != nil {
+		vncService, vncContainerPort, coderService, coderPort, jupyterService, jupyterPort, sshEnc, vncEnc, coderEnc, jupyterEnc, message, services,
+		sharedStorageID, sharedPVCName, sharedMountPath, sharedReadOnly); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -969,6 +1053,10 @@ func (s *Server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request,
 	env.CoderPasswordEnc = coderEnc
 	env.JupyterPasswordEnc = jupyterEnc
 	env.Services = services
+	env.SharedStorageID = sharedStorageID
+	env.SharedPVCName = sharedPVCName
+	env.SharedMountPath = sharedMountPath
+	env.SharedReadOnly = sharedReadOnly
 	env.StatusMessage = message
 	s.db.Audit(r.Context(), u.ID, u.Username, "update_environment", env.Name, env.Namespace+"/"+env.PodName)
 	writeJSON(w, http.StatusOK, s.envView(r, env, true))
@@ -1206,4 +1294,33 @@ func validateShm(enabled bool, mi, memMi int64) error {
 		return fmt.Errorf("大 SHM 大小不能超过内存的二分之一")
 	}
 	return nil
+}
+
+var reservedMountPrefixes = []string{"/proc", "/sys", "/dev", "/etc"}
+
+// normalizeMountPath 校验并规范化共享存储挂载目录，返回清理后的路径。
+func normalizeMountPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", fmt.Errorf("启用共享存储时必须填写挂载目录")
+	}
+	if !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("挂载目录必须以 / 开头")
+	}
+	if strings.Contains(p, "..") {
+		return "", fmt.Errorf("挂载目录不能包含 ..")
+	}
+	if strings.ContainsAny(p, " \t\r\n") {
+		return "", fmt.Errorf("挂载目录不能包含空白字符")
+	}
+	p = path.Clean(p)
+	if p == "/" {
+		return "", fmt.Errorf("挂载目录不能为根目录 /")
+	}
+	for _, prefix := range reservedMountPrefixes {
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
+			return "", fmt.Errorf("挂载目录不能位于 %s 下", prefix)
+		}
+	}
+	return p, nil
 }

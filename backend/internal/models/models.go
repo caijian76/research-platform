@@ -113,6 +113,10 @@ type Environment struct {
 	Namespace          string        `json:"namespace"`
 	PodName            string        `json:"pod_name"`
 	PVCName            string        `json:"pvc_name"`
+	SharedStorageID    int64         `json:"shared_storage_id"`
+	SharedPVCName      string        `json:"shared_pvc_name"`
+	SharedMountPath    string        `json:"shared_mount_path"`
+	SharedReadOnly     bool          `json:"shared_read_only"`
 	SSHService         string        `json:"ssh_service"`
 	VNCService         string        `json:"vnc_service"`
 	CoderService       string        `json:"coder_service"`
@@ -149,6 +153,7 @@ type Environment struct {
 	UnitSlug           string        `json:"unit_slug,omitempty"`
 	Username           string        `json:"username,omitempty"`
 	TemplateName       string        `json:"template_name,omitempty"`
+	SharedStorageName  string        `json:"shared_storage_name,omitempty"`
 	EphemeralStorageMi int64         `json:"-"`
 	TemplateGraphical  *bool         `json:"template_graphical"`
 	TemplateCoder      *bool         `json:"template_coder_enabled"`
@@ -195,6 +200,21 @@ type PortListView struct {
 	Host   string        `json:"host"`
 	Count  int           `json:"count"`
 	CanAdd bool          `json:"can_add"`
+}
+
+// SharedStorage 是用户创建的 RWX 共享存储，环境可只读或读写挂载到指定目录。
+type SharedStorage struct {
+	ID        int64     `json:"id"`
+	UserID    int64     `json:"user_id"`
+	UnitID    int64     `json:"unit_id"`
+	Name      string    `json:"name"`
+	PVCName   string    `json:"pvc_name"`
+	Namespace string    `json:"namespace"`
+	SizeGi    int64     `json:"size_gi"`
+	Status    string    `json:"pvc_status,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	Username  string    `json:"username,omitempty"`
+	UnitName  string    `json:"unit_name,omitempty"`
 }
 
 type Snapshot struct {

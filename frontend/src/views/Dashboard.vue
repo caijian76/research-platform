@@ -136,7 +136,7 @@
               <el-progress :percentage="pct(m.used_mem_mi, m.mem_mi)" :stroke-width="6" color="#7c3aed" />
             </div>
             <div>
-              <span class="small muted">存储 已分配 {{ gi(m.used_storage_gi) }} / {{ gi(m.storage_gi) }} GiB</span>
+              <span class="small muted">存储 已用 {{ gi(m.used_storage_gi) }} / {{ gi(m.storage_gi) }} GiB</span>
               <el-progress :percentage="pct(m.used_storage_gi, m.storage_gi)" :stroke-width="6" color="#059669" />
             </div>
           </div>

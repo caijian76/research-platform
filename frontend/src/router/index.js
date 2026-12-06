@@ -10,6 +10,7 @@ const routes = [
     children: [
       { path: '', name: 'dashboard', component: () => import('@/views/Dashboard.vue') },
       { path: 'environments', name: 'environments', component: () => import('@/views/Environments.vue') },
+      { path: 'storages', name: 'storages', component: () => import('@/views/SharedStorages.vue') },
       { path: 'unit/:id', name: 'unit', component: () => import('@/views/UnitDetail.vue') },
       { path: 'units', name: 'units', component: () => import('@/views/Units.vue'), meta: { admin: true } },
       { path: 'users', name: 'users', component: () => import('@/views/Users.vue'), meta: { admin: true } },

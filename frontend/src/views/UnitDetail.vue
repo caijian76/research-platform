@@ -28,7 +28,7 @@
           <div class="label">存储 已分配（用户配额） / 上限</div>
           <div class="value">{{ gi(unitUsage.storage_allocated_gi) }} <span class="small muted">/ {{ gi(unit.storage_gi) }} GiB</span></div>
           <el-progress :percentage="pct(unitUsage.storage_allocated_gi, unit.storage_gi)" :stroke-width="6" color="#059669" style="margin-top: 10px" />
-          <div class="hint">环境实际占用 {{ gi(unitUsage.storage_gi) }} GiB</div>
+          <div class="hint">环境与共享存储实际占用 {{ gi(unitUsage.storage_gi) }} GiB</div>
         </div>
         <div class="stat-card">
           <div class="label">成员 / 环境</div>

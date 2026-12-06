@@ -46,7 +46,7 @@ func main() {
 	}
 	log.Printf("database ready, platform admin user: %s", cfg.AdminUsername)
 
-	kc, err := kube.New(cfg.StorageClass, cfg.PublicHost, cfg.UnitNSPrefix)
+	kc, err := kube.New(cfg.StorageClass, cfg.SharedStorageClass, cfg.PublicHost, cfg.UnitNSPrefix)
 	if err != nil {
 		log.Fatalf("init kubernetes client: %v", err)
 	}

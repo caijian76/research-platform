@@ -42,8 +42,30 @@ export async function copyText(text) {
   }
 }
 
-export function fmtTime(t) {
+export const fmtTime = (t) => {
   if (!t) return '-'
   const d = new Date(t)
   return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+// 共享存储挂载目录校验，与后端 normalizeMountPath 保持一致。
+const RESERVED_MOUNT_PREFIXES = ['/proc', '/sys', '/dev', '/etc']
+export function validateSharedMountPath(raw) {
+  const p = (raw || '').trim()
+  if (!p) return '启用共享存储时必须填写挂载目录'
+  if (!p.startsWith('/')) return '挂载目录必须以 / 开头'
+  if (p.includes('..')) return '挂载目录不能包含 ..'
+  if (/\s/.test(p)) return '挂载目录不能包含空白字符'
+  if (p === '/') return '挂载目录不能为根目录 /'
+  for (const prefix of RESERVED_MOUNT_PREFIXES) {
+    if (p === prefix || p.startsWith(prefix + '/')) return `挂载目录不能位于 ${prefix} 下`
+  }
+  return ''
+}
+
+export const defaultSharedMountPath = (s) => (s ? `/mnt/${s.name}` : '')
+
+export function sharedStorageLabel(s) {
+  const suffix = s.pvc_status === 'bound' ? '' : (s.pvc_status === 'pending' ? '，创建中' : '')
+  return `${s.name}（${gi(s.size_gi)} GiB${suffix}）`
 }

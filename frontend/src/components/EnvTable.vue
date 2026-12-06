@@ -18,6 +18,9 @@
           {{ cpuCores(row.cpu_milli) }} 核 / {{ memGiB(row.mem_mi) }} GiB
           <div class="small muted">{{ row.rootpv ? `RootPV ${gi(row.storage_gi)} GiB` : '临时根目录' }}</div>
           <div v-if="row.shm_enabled" class="small muted">大SHM {{ row.shm_mi }} MiB</div>
+          <div v-if="row.shared_storage_id" class="small muted">
+            共享 {{ row.shared_storage_name || row.shared_pvc_name }} → {{ row.shared_mount_path }}{{ row.shared_read_only ? '（只读）' : '（读写）' }}
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="状态" width="120">
@@ -112,6 +115,39 @@
             <div class="tpl-svc-state" :style="form.shm_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.shm_enabled ? '● 启用' : '○ 关闭' }}</div>
             <el-input-number v-if="form.shm_enabled" v-model="form.shm_mi" :min="1" :max="shmMaxMi" :step="256" :precision="0" size="small" controls-position="right" style="width:110px" />
           </div>
+          <div class="tpl-section-title">共享存储（可选）</div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">启用共享存储</div>
+            <el-switch v-model="form.shared_enabled" size="small" @change="onSharedToggle" />
+            <div class="tpl-svc-state" :style="form.shared_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.shared_enabled ? '● 启用' : '○ 关闭' }}</div>
+          </div>
+          <template v-if="form.shared_enabled">
+            <div class="tpl-field tpl-single" style="margin-top: 6px">
+              <div class="tpl-label">共享存储</div>
+              <el-select v-model="form.shared_storage_id" placeholder="选择共享存储" style="width: 100%" @change="onSharedStorageChange">
+                <el-option v-for="s in envStorages" :key="s.id" :label="sharedStorageLabel(s)" :value="s.id" />
+              </el-select>
+              <div v-if="!envStorages.length" class="tpl-hint hint-warn" style="margin-top: 6px">
+                该环境所属用户暂无共享存储。
+              </div>
+            </div>
+            <div class="tpl-row tpl-2col">
+              <div class="tpl-field">
+                <div class="tpl-label">挂载目录</div>
+                <el-input v-model="form.shared_mount_path" placeholder="/mnt/data" />
+              </div>
+              <div class="tpl-field">
+                <div class="tpl-label">挂载权限</div>
+                <el-radio-group v-model="form.shared_read_only">
+                  <el-radio :value="true">只读（推荐）</el-radio>
+                  <el-radio :value="false">读写</el-radio>
+                </el-radio-group>
+              </div>
+            </div>
+            <div class="tpl-hint" style="margin-bottom: 10px">
+              目录不能为 /，且不能位于 /proc、/sys、/dev、/etc 下。共享存储容量已计入所属用户的存储额度，挂载不重复占用。
+            </div>
+          </template>
           <div class="tpl-section-title">服务与端口</div>
           <div class="tpl-svc">
             <div class="tpl-svc-name">SSH</div>
@@ -171,7 +207,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { useAuth } from '@/stores/auth'
-import { SERVICE_PW_RE, cpuCores, memGiB, gi, statusOf, isStoppedStatus, fmtTime } from '@/utils'
+import { SERVICE_PW_RE, cpuCores, memGiB, gi, statusOf, isStoppedStatus, fmtTime, validateSharedMountPath, sharedStorageLabel, defaultSharedMountPath } from '@/utils'
 import EnvConnectDialog from './EnvConnectDialog.vue'
 import EnvPortsDialog from './EnvPortsDialog.vue'
 import SnapshotDialog from './SnapshotDialog.vue'
@@ -195,12 +231,14 @@ const portsEnvId = ref(0)
 const portsEnv = ref(null)
 const snapshotDialog = ref(false)
 const snapshotEnv = ref(null)
+const envStorages = ref([])
 
 const form = reactive({
   name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
   root_password: '', graphical: true, vnc_password: '',
   coder_enabled: false, coder_password: '', jupyter_enabled: false, jupyter_password: '',
-  shm_enabled: false, shm_mi: 1024, rootpv: true, customServices: []
+  shm_enabled: false, shm_mi: 1024, rootpv: true, customServices: [],
+  shared_enabled: false, shared_storage_id: null, shared_mount_path: '', shared_read_only: true
 })
 
 const shmMaxMi = computed(() => Math.max(1, Math.floor(Number(form.mem_gib || 0) * 512)))
@@ -274,6 +312,11 @@ async function openEdit(row) {
     return
   }
   await loadOwnerQuota(row)
+  try {
+    envStorages.value = await api.get(`/environments/${row.id}/shared-storages`)
+  } catch {
+    envStorages.value = []
+  }
   editingRow.value = row
   Object.assign(form, {
     name: row.name,
@@ -295,7 +338,11 @@ async function openEdit(row) {
       port: Number(s.port),
       description: s.description || '',
       enabled: s.enabled !== false
-    }))
+    })),
+    shared_enabled: !!row.shared_storage_id,
+    shared_storage_id: row.shared_storage_id || null,
+    shared_mount_path: row.shared_mount_path || '',
+    shared_read_only: row.shared_storage_id ? !!row.shared_read_only : true
   })
   editDialog.value = true
 }
@@ -308,6 +355,25 @@ function onShmToggle(enabled) {
   if (enabled && (!form.shm_mi || form.shm_mi > shmMaxMi.value)) {
     form.shm_mi = Math.min(1024, shmMaxMi.value)
   }
+}
+
+function onSharedToggle(enabled) {
+  if (!enabled) {
+    form.shared_storage_id = null
+    form.shared_mount_path = ''
+    form.shared_read_only = true
+    return
+  }
+  if (!form.shared_storage_id && envStorages.value.length) {
+    const first = envStorages.value[0]
+    form.shared_storage_id = first.id
+    form.shared_mount_path = defaultSharedMountPath(first)
+  }
+}
+
+function onSharedStorageChange(id) {
+  const s = envStorages.value.find((x) => x.id === id)
+  if (s) form.shared_mount_path = defaultSharedMountPath(s)
 }
 
 async function saveEdit() {
@@ -365,6 +431,21 @@ async function saveEdit() {
     }
   }
   const services = collectServices()
+  let sharedStorageID = 0
+  let sharedMountPath = ''
+  if (form.shared_enabled) {
+    if (!form.shared_storage_id) {
+      ElMessage.warning('请选择要挂载的共享存储')
+      return
+    }
+    const msg = validateSharedMountPath(form.shared_mount_path)
+    if (msg) {
+      ElMessage.warning(msg)
+      return
+    }
+    sharedStorageID = form.shared_storage_id
+    sharedMountPath = form.shared_mount_path.trim()
+  }
   saving.value = true
   try {
     await api.patch(`/environments/${row.id}`, {
@@ -381,7 +462,10 @@ async function saveEdit() {
       jupyter_password: form.jupyter_enabled ? form.jupyter_password || undefined : undefined,
       shm_enabled: !!form.shm_enabled,
       shm_mi: shmMi,
-      services
+      services,
+      shared_storage_id: sharedStorageID,
+      shared_mount_path: sharedMountPath,
+      shared_read_only: !!form.shared_read_only
     })
     editDialog.value = false
     ElMessage.success('环境配置已更新，启动后生效')
@@ -454,6 +538,7 @@ async function remove(row) {
 .tpl-form { padding: 2px 4px; }
 .tpl-row { display: grid; gap: 16px; margin-bottom: 14px; }
 .tpl-3col { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tpl-2col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tpl-single { margin-bottom: 14px; }
 .tpl-field { min-width: 0; }
 .tpl-label { font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-primary); }

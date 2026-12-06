@@ -15,6 +15,9 @@
         <el-menu-item v-if="!auth.isAdmin" index="/environments">
           <el-icon><Monitor /></el-icon><span>科研环境</span>
         </el-menu-item>
+        <el-menu-item v-if="!auth.isAdmin" index="/storages">
+          <el-icon><FolderOpened /></el-icon><span>共享存储</span>
+        </el-menu-item>
 
         <el-sub-menu v-if="auth.unitAdminUnits.length" index="units-admin">
           <template #title><el-icon><OfficeBuilding /></el-icon><span>单位管理</span></template>
@@ -91,6 +94,7 @@ onBeforeUnmount(() => closeEvents())
 const titles = {
   dashboard: '工作台',
   environments: '科研环境',
+  storages: '共享存储',
   unit: '单位管理',
   units: '二级单位管理',
   users: '用户管理',

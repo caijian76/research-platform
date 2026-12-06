@@ -205,6 +205,15 @@ func (s *Server) handleDeleteUnit(w http.ResponseWriter, r *http.Request, u *mod
 		writeError(w, http.StatusConflict, "该单位下仍有科研环境，请先删除全部环境再删除单位")
 		return
 	}
+	storageCount, err := s.db.CountSharedStoragesByUnit(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if storageCount > 0 {
+		writeError(w, http.StatusConflict, "该单位下仍有共享存储，请先删除全部共享存储再删除单位")
+		return
+	}
 	if err := s.kube.DeleteUnitNamespace(r.Context(), unit.Namespace); err != nil {
 		writeError(w, http.StatusInternalServerError, "删除单位命名空间失败: "+err.Error())
 		return
@@ -491,6 +500,15 @@ func (s *Server) handleDeleteMember(w http.ResponseWriter, r *http.Request, u *m
 	usage, _ := s.db.UsageByUser(r.Context(), unitID, userID)
 	if usage.EnvCount > 0 {
 		writeError(w, http.StatusConflict, "该用户在本单位仍有科研环境，请先删除其环境")
+		return
+	}
+	storageCount, err := s.db.CountSharedStoragesByUser(r.Context(), unitID, userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if storageCount > 0 {
+		writeError(w, http.StatusConflict, "该用户在本单位仍有共享存储，请先让其删除共享存储")
 		return
 	}
 	if m.Role == "unit_admin" {

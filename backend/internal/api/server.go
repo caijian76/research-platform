@@ -77,6 +77,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/environments/{id}/snapshots", s.withAuth(s.handleCreateSnapshot))
 	mux.HandleFunc("DELETE /api/environments/{id}/snapshots/{sid}", s.withAuth(s.handleDeleteSnapshot))
 	mux.HandleFunc("POST /api/environments/{id}/snapshots/{sid}/restore", s.withAuth(s.handleRestoreSnapshot))
+	mux.HandleFunc("GET /api/environments/{id}/shared-storages", s.withAuth(s.handleListEnvSharedStorages))
+
+	mux.HandleFunc("GET /api/shared-storages", s.withAuth(s.handleListSharedStorages))
+	mux.HandleFunc("POST /api/shared-storages", s.withAuth(s.handleCreateSharedStorage))
+	mux.HandleFunc("PATCH /api/shared-storages/{id}", s.withAuth(s.handleUpdateSharedStorage))
+	mux.HandleFunc("DELETE /api/shared-storages/{id}", s.withAuth(s.handleDeleteSharedStorage))
 
 	mux.HandleFunc("GET /api/units/{id}", s.withAuth(s.handleGetUnit))
 	mux.HandleFunc("GET /api/units/{id}/members", s.withAuth(s.handleListMembers))
@@ -168,6 +174,9 @@ func scopesForWrite(method, path string) []string {
 		default: // 环境增删改、启停重启
 			return []string{"environments", "overview", "env"}
 		}
+	}
+	if strings.HasPrefix(path, "/api/shared-storages") {
+		return []string{"storages", "overview", "unit", "units", "environments", "env"}
 	}
 	switch {
 	// 单位成员/单位本身 → 单位详情 + 概览 + 单位列表

@@ -18,9 +18,9 @@
 - **按单位资源分配**
   - 单位额度受平台总资源约束，同时在集群中落为独立的 `ResourceQuota` / `LimitRange`。
   - CPU / 内存额度约束的是**运行中 Pod 的 requests 总和**，由命名空间 `ResourceQuota` 强制执行。
-  - 存储额度采用**不可超分**分配：单位存储上限必须覆盖其全部成员存储配额之和；成员的存储配额必须覆盖其全部环境配置存储之和，包含已停止的环境。
-  - 成员额度口径相同：单个环境不超过个人 CPU / 内存上限，运行中环境合计不超过个人上限，全部环境存储合计不超过个人存储上限。
-  - 单位的"已分配存储"展示成员存储配额合计，同时显示环境实际占用；成员的"已分配存储"展示其全部环境配置存储之和。停止环境立即释放运行中 CPU/内存，删除环境释放环境存储占用。
+  - 存储额度采用**不可超分**分配：单位存储上限必须覆盖其全部成员存储配额之和；成员的存储配额必须覆盖其全部环境配置存储与共享存储之和，包含已停止的环境。
+  - 成员额度口径相同：单个环境不超过个人 CPU / 内存上限，运行中环境合计不超过个人上限，全部环境存储与共享存储合计不超过个人存储上限。
+  - 单位的"已分配存储"展示成员存储配额合计，同时显示环境与共享存储实际占用；成员的"已分配存储"展示其全部环境配置存储与共享存储之和。停止环境立即释放运行中 CPU/内存，删除环境或共享存储释放对应存储占用。
 - **容器模板管理**
   - 配置镜像、默认 CPU/内存/存储、SSH 容器端口、noVNC 容器端口、Coder Server 端口（默认 6063）、Jupyter 端口（默认 8888）、是否 RootPV、是否启用，以及是否允许开启 Coder Server / Jupyter。
 - **科研环境**
@@ -28,6 +28,10 @@
   - root 密码 / VNC 密码留空时自动生成（root 14 位、VNC 8 位）；Coder Server / Jupyter 密码留空时自动生成 8 位字母数字。
   - 可选"开启图形化界面"：开启时容器启动 `sshd,vnc,websockify` 并提供 noVNC；关闭时仅启动 `sshd`。
   - 可按模板能力开启 Coder Server（`codeserver`）与 Jupyter（`jupyter`），分别通过独立 NodePort 访问，并注入 `CODESERVER_PW` / `JUPYTER_PW`。
+- **共享存储**
+  - 除平台管理员外，每个用户都可以在「共享存储」中创建 RWX（`rook-cephfs`）共享存储，容量计入个人与单位存储额度。
+  - PVC 命名 `{用户名}-{存储名}`，创建在用户所属单位的命名空间；同一份存储可挂载到该用户的多个环境中。
+  - 被环境挂载的共享存储不能删除；删除前需先在环境中解除挂载。
 - **连接方式**
   - SSH：显示主机、NodePort、用户名、root 密码及完整 SSH 命令。
   - WebSSH：浏览器内 xterm 终端，**在新标签页以全屏页面打开**。
@@ -63,6 +67,7 @@
                        research-unit-<slug>     单位隔离命名空间
                          ├─ Pod (allinone 镜像, RootPV annotations)
                          ├─ PVC (RootPV 持久化根文件系统, rook-ceph-block)
+                         ├─ PVC (共享存储, ReadWriteMany, rook-cephfs, {用户名}-{存储名})
                          ├─ Service ssh      22 → Pod:22（NodePort 自动分配）
                          ├─ Service novnc    NodePort → 6080 → Pod:<vnc_port>
                          ├─ Service coder    NodePort → Pod:<coder_port>（可选）
@@ -225,6 +230,7 @@ http://<NodeIP>:30080
 |---|---|---|
 | `PUBLIC_HOST` | 空（自动获取节点 IP） | 连接信息中展示的主机地址；`deploy.sh` 会自动写入节点 InternalIP |
 | `STORAGE_CLASS` | `rook-ceph-block` | RootPV 的 PVC 存储类 |
+| `SHARED_STORAGE_CLASS` | `rook-cephfs` | 共享存储的 PVC 存储类，需支持 `ReadWriteMany` |
 | `SEED_TEMPLATE_IMAGE` | allinone 镜像 | 空库首次启动时创建种子模板使用的镜像 |
 | `ADMIN_USERNAME` | `admin` | 首次初始化创建的平台管理员用户名 |
 | `UNIT_NS_PREFIX` | `research-unit-` | 二级单位命名空间前缀（后端会拒绝删除非该前缀的 NS） |
@@ -276,12 +282,12 @@ kubectl -n research-system rollout restart deployment/research-platform
 ### 资源额度口径
 
 - **CPU / 内存（运行中）**：统计 `desired_state=running` 的环境，即当前应当存在 Pod 的环境；停止环境后立即从已用额度中释放。单位级同时由命名空间 `ResourceQuota` 对运行中 Pod 的 requests 强制约束。
-- **存储（用户已分配）**：统计该用户全部环境的配置存储之和，**包含已停止的环境**；只有删除环境才会释放。
+- **存储（用户已分配）**：统计该用户全部环境的配置存储与共享存储容量之和，**包含已停止的环境**；只有删除环境或共享存储才会释放。
 - **单位存储分配（不可超分）**：单位"已分配存储"按该单位全部成员的存储配额之和计算，不能超过单位存储上限；成员存储配额之和也不能超过单位存储上限。
-- **单位额度**：单位内全部运行中 Pod 的 CPU/内存请求不能超过单位上限；单位内全部成员的存储配额合计不能超过单位存储上限，且全部环境实际存储也不能超过该上限。
+- **单位额度**：单位内全部运行中 Pod 的 CPU/内存请求不能超过单位上限；单位内全部成员的存储配额合计不能超过单位存储上限，且全部环境与共享存储实际占用也不能超过该上限。
 - **成员额度**：
   - 单个环境的 CPU / 内存请求不能超过该成员的 CPU / 内存上限；
-  - 该成员全部环境的存储配置合计不能超过其存储上限（创建时校验，包含已停止环境）；
+  - 该成员全部环境的存储配置与共享存储合计不能超过其存储上限（创建时校验，包含已停止环境）；
   - 该成员所有运行中环境的 CPU / 内存请求合计不能超过其上限（仅在启动/重启时校验）；
   - 新增或调整成员存储配额时，其余成员存储配额与本次配额之和不能超过单位存储上限。
 - 因此成员可以创建多个环境，只要每个环境的 CPU/内存不超过个人上限、全部环境存储合计不超过个人存储上限即可（例如配额 2C4G/10G 可创建 5 个 2C4G/2G 环境）；同一时刻只能运行其中资源之和不超过个人与单位额度的部分。新建环境默认不启动，启动时才校验运行中 CPU/内存额度。单位存储上限不能调整到低于成员存储配额合计或环境实际存储总量；个人或单位 CPU/内存下限不能调整到低于当前运行中用量。
@@ -297,6 +303,7 @@ kubectl -n research-system rollout restart deployment/research-platform
 - **Coder Server / Jupyter**：仅当模板允许时可选。开启后分别追加 `codeserver` / `jupyter` 到 `SERVICES`、注入 `CODESERVER_PW` / `JUPYTER_PW`（留空自动生成 8 位字母数字），并创建对应 NodePort Service。
 - **规格**：创建时只校验单个环境的 CPU/内存不超过个人上限、全部环境存储合计不超过个人与单位上限；不考虑当前运行中 Pod 的 CPU/内存用量。启动时才校验运行中合计是否超过个人与单位上限。
 - **大SHM**：内存配置右侧可开启「大shm」并填写 MiB 大小（不能超过内存的 1/2）。开启后创建 Pod 时会挂载 `medium: Memory` 的 emptyDir 到 `/dev/shm`，`sizeLimit` 为填写值；写入 SHM 的内容占用容器内存，过大可能导致 OOM。
+- **共享存储**：可选择启用并挂载一个自己的共享存储，填写容器内挂载目录，选择只读（默认）或读写。挂载目录不能为 `/`，且不能位于 `/proc`、`/sys`、`/dev`、`/etc` 下。共享存储容量在创建存储时已计入个人额度，挂载本身不重复占用。
 - **默认状态**：创建后环境为「已停止」，仅创建 RootPV PVC（如适用）与数据库记录，不创建 Pod/Service；需在列表中点击「启动」后连接使用。
 - **环境互访**：启动时会额外创建一个与主机名同名的 headless Service（`clusterIP: None`），同一单位（命名空间）内的其他环境可直接用主机名互访，例如在 `test2` 中 `ping test1`、`ssh test1`、`curl http://test1:8080`。跨单位需要带命名空间：`ping test1.research-unit-yf`。注意不能拿 `svc-<名>-ssh` 这类 NodePort/ClusterIP Service 做 ICMP —— 发往 ClusterIP 的 ICMP 不会被 kube-proxy 转发，会返回 `Destination Port Unreachable`。
 - 每次打开新建对话框都会重新拉取额度，新建/停止/启动/删除后"运行中 CPU/内存"和"已分配存储"会实时更新。
@@ -310,13 +317,14 @@ kubectl -n research-system rollout restart deployment/research-platform
 - 存储只能增加、不能减少；调整后重新统计个人与单位的环境存储总量并校验额度。存储增加时后端会对 RootPV PVC 执行扩容，文件系统扩容在下次启动挂载时完成。
 - 关闭图形化界面会删除 noVNC Service；重新开启后下次启动自动重建。
 - 「大shm」可开关并调整大小（不超过内存的 1/2），保存后下次启动重建 Pod 时生效。
+- 共享存储的启用、存储选择、挂载目录与只读/读写开关可在编辑时调整，保存后下次启动生效；只能选择该环境所属用户的共享存储。
 
 ### 环境生命周期
 
 | 操作 | 行为 |
 |---|---|
 | 创建 | 仅创建数据库记录与 RootPV PVC（如有），默认停止，不创建 Pod/Service |
-| 编辑 | 仅停止状态可用；更新名称/规格/密码/图形化/大SHM，存储只增不减并扩容 PVC |
+| 编辑 | 仅停止状态可用；更新名称/规格/密码/图形化/大SHM/共享存储挂载，存储只增不减并扩容 PVC |
 | 停止 | 删除 Pod（保留数据库记录、Service 与 RootPV PVC） |
 | 启动 | 确保 Pod/Service 存在，复用已有 PVC，并完成待处理的文件系统扩容 |
 | 重启 | 删除并重建 Pod，等待 RootPV 租约释放后重新创建 |
@@ -370,6 +378,20 @@ RootPV 环境会：
 
 ---
 
+## 共享存储
+
+- 入口位于非平台管理员侧边栏「科研环境」下方；平台管理员不提供该功能。
+- 创建时填写名称（小写 DNS 标签，2–32 位）与容量（GiB），后端在用户所属单位命名空间创建 `ReadWriteMany` PVC：
+  - PVC 名称：`{用户名}-{存储名}`（用户名转小写，非法字符替换为 `-`）；
+  - 存储类：`SHARED_STORAGE_CLASS`（默认 `rook-cephfs`）。
+- 容量在创建时计入个人与单位存储额度；列表会展示 PVC 的 `Bound/Pending` 状态。
+- 支持在线扩容：在原 PVC 上直接扩大容量，已挂载环境无需重启；只能增加、不能减少，扩容增量计入个人与单位存储额度。
+- 环境创建/编辑时可选择启用共享存储，填写挂载目录并选择只读（默认）或读写；同一个共享存储可同时挂载到该用户的多个环境。
+- 被任一环境引用的共享存储禁止删除；需先在环境中解除挂载，删除后 PVC 数据不可恢复。
+- 单位删除、成员移除、平台用户删除都会检查共享存储，存在时拒绝操作。
+
+---
+
 ## 数据模型（PostgreSQL）
 
 数据库名 `research`，启动时自动建表/迁移（`CREATE TABLE IF NOT EXISTS` + `ALTER TABLE ... IF NOT EXISTS`）。
@@ -380,7 +402,8 @@ RootPV 环境会：
 | `units` | 二级单位、namespace、CPU/内存/存储上限 |
 | `memberships` | 用户-单位关系、角色（`unit_admin` / `member`）、个人资源上限 |
 | `templates` | 容器模板：镜像、RootPV 标志、默认规格、SSH/noVNC/Coder/Jupyter 端口、图形化/服务开关、启用状态 |
-| `environments` | 环境元数据：Pod/PVC/Service 名称、资源、端口、加密密码、期望状态与运行状态 |
+| `environments` | 环境元数据：Pod/PVC/Service 名称、共享存储挂载、资源、端口、加密密码、期望状态与运行状态 |
+| `shared_storages` | 用户共享存储：名称、PVC 名称、命名空间、容量，环境通过 `shared_storage_id` 引用 |
 | `env_ports` | 自定义端口映射：容器端口、自动分配的 NodePort、Service 名称与协议 |
 | `snapshots` | 环境快照记录：名称、K8s VolumeSnapshot 名称、状态、大小与错误信息 |
 | `settings` | 平台集群总资源上限（单行） |
@@ -414,6 +437,7 @@ kubectl -n research-system exec deploy/postgres -- \
 | 平台管理 | `GET /admin/overview`、`GET/PUT /admin/settings`、`GET/POST /admin/units`、`PATCH/DELETE /admin/units/{id}`、`GET/POST /admin/users`、`PATCH/DELETE /admin/users/{id}`、`GET/POST /admin/templates`、`PATCH/DELETE /admin/templates/{id}`、`GET /admin/environments`、`GET /admin/audit-logs`、`DELETE /admin/audit-logs?days=7` |
 | 快照 | `GET/POST /environments/{id}/snapshots`、`DELETE /environments/{id}/snapshots/{sid}`、`POST /environments/{id}/snapshots/{sid}/restore` |
 | 端口映射 | `GET/POST /environments/{id}/ports`、`DELETE /environments/{id}/ports/{pid}` |
+| 共享存储 | `GET/POST /shared-storages`、`PATCH/DELETE /shared-storages/{id}`、`GET /environments/{id}/shared-storages` |
 | 健康检查 | `GET /api/healthz` |
 
 > `DELETE /api/admin/audit-logs` 默认清理 7 天以前的日志，可用 `days` 指定 1–3650 天；带 `dry_run=1` 时只返回待删除条数，不执行删除。

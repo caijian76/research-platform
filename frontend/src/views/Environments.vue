@@ -101,6 +101,39 @@
             <div class="tpl-svc-state" :style="form.shm_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.shm_enabled ? '● 启用' : '○ 关闭' }}</div>
             <el-input-number v-if="form.shm_enabled" v-model="form.shm_mi" :min="1" :max="shmMaxMi" :step="256" :precision="0" size="small" controls-position="right" style="width:110px" />
           </div>
+          <div class="tpl-section-title">共享存储（可选）</div>
+          <div class="tpl-svc">
+            <div class="tpl-svc-name">启用共享存储</div>
+            <el-switch v-model="form.shared_enabled" size="small" @change="onSharedToggle" />
+            <div class="tpl-svc-state" :style="form.shared_enabled ? '' : 'color:var(--el-text-color-secondary)'">{{ form.shared_enabled ? '● 启用' : '○ 关闭' }}</div>
+          </div>
+          <template v-if="form.shared_enabled">
+            <div class="tpl-field tpl-single" style="margin-top: 6px">
+              <div class="tpl-label">共享存储</div>
+              <el-select v-model="form.shared_storage_id" placeholder="选择共享存储" style="width: 100%" @change="onSharedStorageChange">
+                <el-option v-for="s in sharedStorages" :key="s.id" :label="sharedStorageLabel(s)" :value="s.id" />
+              </el-select>
+              <div v-if="!sharedStorages.length" class="tpl-hint hint-warn" style="margin-top: 6px">
+                暂无共享存储，请先到「共享存储」页面创建。
+              </div>
+            </div>
+            <div class="tpl-row tpl-2col">
+              <div class="tpl-field">
+                <div class="tpl-label">挂载目录</div>
+                <el-input v-model="form.shared_mount_path" placeholder="/mnt/data" />
+              </div>
+              <div class="tpl-field">
+                <div class="tpl-label">挂载权限</div>
+                <el-radio-group v-model="form.shared_read_only">
+                  <el-radio :value="true">只读（推荐）</el-radio>
+                  <el-radio :value="false">读写</el-radio>
+                </el-radio-group>
+              </div>
+            </div>
+            <div class="tpl-hint" style="margin-bottom: 10px">
+              目录不能为 /，且不能位于 /proc、/sys、/dev、/etc 下。共享存储容量在创建时已计入个人存储额度，挂载不重复占用。
+            </div>
+          </template>
           <div class="tpl-section-title">服务与端口</div>
           <div class="tpl-svc">
             <div class="tpl-svc-name">SSH</div>
@@ -157,13 +190,14 @@ import { ElMessage } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
 import { useAuth } from '@/stores/auth'
-import { SERVICE_PW_RE, cpuCores, memGiB, gi } from '@/utils'
+import { SERVICE_PW_RE, cpuCores, memGiB, gi, validateSharedMountPath, sharedStorageLabel, defaultSharedMountPath } from '@/utils'
 import EnvTable from '@/components/EnvTable.vue'
 
 const auth = useAuth()
 const envs = ref([])
 const templates = ref([])
 const categories = ref([])
+const sharedStorages = ref([])
 const ephemeralStorageMi = ref(500)
 const units = ref([])
 const memberships = ref([])
@@ -177,7 +211,8 @@ const form = reactive({
   unit_id: null, category_id: null, template_id: null, name: '', cpu_cores: 2, mem_gib: 4, storage_gib: 10,
   root_password: '', graphical: true, vnc_password: '',
   coder_enabled: false, coder_password: '', jupyter_enabled: false, jupyter_password: '',
-  shm_enabled: false, shm_mi: 1024, rootpv: true, customServices: []
+  shm_enabled: false, shm_mi: 1024, rootpv: true, customServices: [],
+  shared_enabled: false, shared_storage_id: null, shared_mount_path: '', shared_read_only: true
 })
 
 // 主机名 = K8s Pod 名称与 headless Service 名称；非 headless Service 使用 svc-<主机名>-<kind>
@@ -322,6 +357,11 @@ async function loadOptions() {
       used_mem_mi: m.used_mem_mi,
       used_storage_gi: m.used_storage_gi
     }))
+    try {
+      sharedStorages.value = await api.get('/shared-storages')
+    } catch {
+      sharedStorages.value = []
+    }
   }
 }
 
@@ -363,6 +403,10 @@ async function openCreate() {
   form.shm_mi = 1024
   form.rootpv = true
   form.customServices = []
+  form.shared_enabled = false
+  form.shared_storage_id = null
+  form.shared_mount_path = ''
+  form.shared_read_only = true
   servicesTemplateId = null
   applyTemplateDefaults()
   createDialog.value = true
@@ -381,6 +425,25 @@ function onShmToggle(enabled) {
   if (enabled && (!form.shm_mi || form.shm_mi > shmMaxMi.value)) {
     form.shm_mi = Math.min(1024, shmMaxMi.value)
   }
+}
+
+function onSharedToggle(enabled) {
+  if (!enabled) {
+    form.shared_storage_id = null
+    form.shared_mount_path = ''
+    form.shared_read_only = true
+    return
+  }
+  if (!form.shared_storage_id && sharedStorages.value.length) {
+    const first = sharedStorages.value[0]
+    form.shared_storage_id = first.id
+    form.shared_mount_path = defaultSharedMountPath(first)
+  }
+}
+
+function onSharedStorageChange(id) {
+  const s = sharedStorages.value.find((x) => x.id === id)
+  if (s) form.shared_mount_path = defaultSharedMountPath(s)
 }
 
 function applyTemplateDefaults() {
@@ -490,6 +553,21 @@ async function create() {
     }
   }
   const services = collectServices()
+  let sharedStorageID = 0
+  let sharedMountPath = ''
+  if (form.shared_enabled) {
+    if (!form.shared_storage_id) {
+      ElMessage.warning('请选择要挂载的共享存储')
+      return
+    }
+    const msg = validateSharedMountPath(form.shared_mount_path)
+    if (msg) {
+      ElMessage.warning(msg)
+      return
+    }
+    sharedStorageID = form.shared_storage_id
+    sharedMountPath = form.shared_mount_path.trim()
+  }
   creating.value = true
   try {
     await api.post('/environments', {
@@ -509,7 +587,10 @@ async function create() {
       unit_id: form.unit_id,
       template_id: form.template_id,
       rootpv: rootPV,
-      services
+      services,
+      shared_storage_id: sharedStorageID,
+      shared_mount_path: sharedMountPath,
+      shared_read_only: !!form.shared_read_only
     })
     createDialog.value = false
     ElMessage.success('环境已创建，尚未启动；请在列表中点击「启动」后连接')
@@ -550,6 +631,7 @@ onBeforeUnmount(() => { if (offEvents) offEvents() })
 .tpl-form { padding: 2px 4px; }
 .tpl-row { display: grid; gap: 16px; margin-bottom: 14px; }
 .tpl-3col { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tpl-2col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tpl-single { margin-bottom: 14px; }
 .tpl-field { min-width: 0; }
 .tpl-label { font-size: 13px; margin-bottom: 6px; color: var(--el-text-color-primary); }

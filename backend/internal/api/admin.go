@@ -206,6 +206,15 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request, u *mod
 		writeError(w, http.StatusConflict, fmt.Sprintf("该用户仍有 %d 个科研环境，请先在「科研环境」中删除后再删除用户", len(envs)))
 		return
 	}
+	storages, err := s.db.ListSharedStoragesByUser(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(storages) > 0 {
+		writeError(w, http.StatusConflict, fmt.Sprintf("该用户仍有 %d 个共享存储，请先删除后再删除用户", len(storages)))
+		return
+	}
 	if err := s.db.DeleteUser(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
