@@ -1,3 +1,4 @@
+# PostgreSQL 密码唯一来源：postgres 与后端都引用该 Secret。
 apiVersion: v1
 kind: Secret
 metadata:
