@@ -161,7 +161,7 @@ const dialog = ref(false)
 const editing = ref(null)
 const saving = ref(false)
 const form = reactive({
-  category_id: null, name: '', description: '', image: 'research-workspace:22.04',
+  category_id: null, name: '', description: '', image: '',
   cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888,
   graphical: false, coder_enabled: false, jupyter_enabled: false, enabled: true,
   customServices: []
@@ -209,7 +209,7 @@ function openCreate() {
   editing.value = null
   Object.assign(form, {
     category_id: categories.value[0]?.id ?? null,
-    name: '', description: '', image: 'research-workspace:22.04',
+    name: '', description: '', image: '',
     cpu_cores: 2, mem_gib: 4, storage_gib: 10, ssh_port: 22, vnc_port: 6901, coder_port: 6063, jupyter_port: 8888,
     graphical: false, coder_enabled: false, jupyter_enabled: false, enabled: true,
     customServices: []

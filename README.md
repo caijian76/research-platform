@@ -203,7 +203,7 @@ http://<NodeIP>:30080
 
 本仓库的容器包为 **public**，集群可匿名拉取，无需 `imagePullSecrets`。
 
-镜像标签的用途：`latest` 与 `0.4.4` / `0.4` 这类标签只在发版时产生，适合稳定部署；`sha-<提交>` 不可变，适合精确回溯。`deploy/03-backend.yaml` 当前使用 `0.4.4` 并配 `imagePullPolicy: IfNotPresent`。旧的 `edge` / `main` 标签来自先前"每次 push 都构建"的配置，已停止更新，不要继续引用。
+镜像标签的用途：`latest` 与 `0.5.1` / `0.5` 这类标签只在发版时产生，适合稳定部署；`sha-<提交>` 不可变，适合精确回溯。`deploy/03-backend.yaml` 当前使用 `0.5.1` 并配 `imagePullPolicy: IfNotPresent`。旧的 `edge` / `main` 标签来自先前"每次 push 都构建"的配置，已停止更新，不要继续引用。
 
 > 若把包可见性改为 Private，才需要创建 pull secret：`kubectl -n research-system create secret docker-registry ghcr-pull --docker-server=ghcr.io --docker-username=<GitHub 用户名> --docker-password=<带 read:packages 权限的 PAT>`，并在清单中补 `imagePullSecrets: [{name: ghcr-pull}]`。
 
@@ -231,7 +231,6 @@ http://<NodeIP>:30080
 | `PUBLIC_HOST` | 空（自动获取节点 IP） | 连接信息中展示的主机地址；`deploy.sh` 会自动写入节点 InternalIP |
 | `STORAGE_CLASS` | `rook-ceph-block` | RootPV 的 PVC 存储类 |
 | `SHARED_STORAGE_CLASS` | `rook-cephfs` | 共享存储的 PVC 存储类，需支持 `ReadWriteMany` |
-| `SEED_TEMPLATE_IMAGE` | allinone 镜像 | 空库首次启动时创建种子模板使用的镜像 |
 | `ADMIN_USERNAME` | `admin` | 首次初始化创建的平台管理员用户名 |
 | `UNIT_NS_PREFIX` | `research-unit-` | 二级单位命名空间前缀（后端会拒绝删除非该前缀的 NS） |
 | `PLATFORM_STORAGE_GI` | `60` | 平台存储总资源的兜底值（平台设置为空时使用） |

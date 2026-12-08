@@ -36,16 +36,17 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, u *model
 	userCount, _ := s.db.CountUsers(r.Context())
 	envCount, runningCount, _ := s.db.CountEnvironments(r.Context())
 	writeJSON(w, http.StatusOK, models.Overview{
-		Nodes:           nodes,
-		ClusterCPUMilli: clusterCPU,
-		ClusterMemMi:    clusterMem,
-		PlatformLimits:  limits,
-		Allocated:       allocated,
-		UnitCount:       unitCount,
-		UserCount:       userCount,
-		EnvCount:        envCount,
-		RunningEnvCount: runningCount,
-		StorageClass:    s.cfg.StorageClass,
+		Nodes:              nodes,
+		ClusterCPUMilli:    clusterCPU,
+		ClusterMemMi:       clusterMem,
+		PlatformLimits:     limits,
+		Allocated:          allocated,
+		UnitCount:          unitCount,
+		UserCount:          userCount,
+		EnvCount:           envCount,
+		RunningEnvCount:    runningCount,
+		StorageClass:       s.cfg.StorageClass,
+		SharedStorageClass: s.cfg.SharedStorageClass,
 	})
 }
 

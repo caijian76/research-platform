@@ -14,7 +14,7 @@
         已分配给单位：CPU {{ cpuCores(overview.allocated?.cpu_milli) }} 核 · 内存 {{ memGiB(overview.allocated?.mem_mi) }} GiB · 存储 {{ gi(overview.allocated?.storage_gi) }} GiB。
         平台上限不能低于已分配量。
       </el-alert>
-      <el-form :model="form" label-width="130px">
+      <el-form :model="form" label-width="150px">
         <el-form-item label="CPU 总上限" required>
           <el-input-number v-model="form.cpu_cores" :min="0.1" :step="1" :precision="2" />
           <span class="unit">核</span>
@@ -30,11 +30,19 @@
         <el-form-item label="单个临时存储上限" required>
           <el-input-number v-model="form.ephemeral_storage_mi" :min="1" :step="100" :precision="0" />
           <span class="unit">MiB</span>
-          <span class="small muted" style="margin-left: 10px">临时环境 Pod 使用 ephemeral-storage 限制，超额可能被强制重启</span>
+          <span class="small muted" style="margin-left: 10px">临时环境 Pod 使用 ephemeral-storage 限制，超额可能被强制停止</span>
         </el-form-item>
         <el-form-item label="存储类">
-          <el-tag>{{ overview.storage_class || '-' }}</el-tag>
-          <span class="small muted" style="margin-left: 10px">科研环境 PVC 使用的 StorageClass（部署时配置）</span>
+          <div class="storage-class-list">
+            <div class="storage-class-row">
+              <el-tag>{{ overview.storage_class || '-' }}</el-tag>
+              <span class="small muted">科研环境 PVC 使用的 StorageClass（部署时配置）</span>
+            </div>
+            <div class="storage-class-row">
+              <el-tag>{{ overview.shared_storage_class || '-' }}</el-tag>
+              <span class="small muted">共享存储 PVC 使用的 StorageClass（部署时配置）</span>
+            </div>
+          </div>
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
@@ -95,4 +103,6 @@ onBeforeUnmount(() => offEvents())
 
 <style scoped>
 .unit { margin-left: 8px; color: #6b7280; font-size: 13px; }
+.storage-class-list { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.storage-class-row { display: flex; align-items: center; gap: 10px; }
 </style>

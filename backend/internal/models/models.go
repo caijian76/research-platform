@@ -285,14 +285,15 @@ type NodeInfo struct {
 }
 
 type Overview struct {
-	Nodes           []NodeInfo     `json:"nodes"`
-	ClusterCPUMilli int64          `json:"cluster_cpu_milli"`
-	ClusterMemMi    int64          `json:"cluster_mem_mi"`
-	PlatformLimits  PlatformLimits `json:"platform_limits"`
-	Allocated       PlatformLimits `json:"allocated"`
-	UnitCount       int            `json:"unit_count"`
-	UserCount       int            `json:"user_count"`
-	EnvCount        int            `json:"env_count"`
-	RunningEnvCount int            `json:"running_env_count"`
-	StorageClass    string         `json:"storage_class"`
+	Nodes              []NodeInfo     `json:"nodes"`
+	ClusterCPUMilli    int64          `json:"cluster_cpu_milli"`
+	ClusterMemMi       int64          `json:"cluster_mem_mi"`
+	PlatformLimits     PlatformLimits `json:"platform_limits"`
+	Allocated          PlatformLimits `json:"allocated"`
+	UnitCount          int            `json:"unit_count"`
+	UserCount          int            `json:"user_count"`
+	EnvCount           int            `json:"env_count"`
+	RunningEnvCount    int            `json:"running_env_count"`
+	StorageClass       string         `json:"storage_class"`
+	SharedStorageClass string         `json:"shared_storage_class"`
 }

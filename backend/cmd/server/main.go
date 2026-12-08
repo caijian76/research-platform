@@ -41,7 +41,7 @@ func main() {
 	if err := database.Migrate(ctx); err != nil {
 		log.Fatalf("migrate database: %v", err)
 	}
-	if err := database.Seed(ctx, cfg.AdminUsername, cfg.AdminPassword, cfg.SeedTemplateImage); err != nil {
+	if err := database.Seed(ctx, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		log.Fatalf("seed database: %v", err)
 	}
 	log.Printf("database ready, platform admin user: %s", cfg.AdminUsername)

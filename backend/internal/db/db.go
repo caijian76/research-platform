@@ -284,7 +284,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 	return nil
 }
 
-func (d *DB) Seed(ctx context.Context, adminUser, adminPass, templateImage string) error {
+func (d *DB) Seed(ctx context.Context, adminUser, adminPass string) error {
 	var count int
 	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
 		return err
@@ -303,25 +303,84 @@ func (d *DB) Seed(ctx context.Context, adminUser, adminPass, templateImage strin
 	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM templates`).Scan(&count); err != nil {
 		return err
 	}
-	if count == 0 && templateImage != "" {
-		if _, err := d.pool.Exec(ctx, `INSERT INTO templates
-			(category_id, name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
-			VALUES ((SELECT id FROM template_categories WHERE code='os'),$1,$2,$3,TRUE,TRUE,2000,4096,10,22,6901,6063,8888,TRUE)`,
-			"Ubuntu 24 一体化科研桌面 (RootPV)",
-			"支持持久化或临时模式的 Ubuntu 24 桌面环境，内置 sshd、VNC 与 websockify(6901)。",
-			templateImage); err != nil {
-			return err
-		}
-		if _, err := d.pool.Exec(ctx, `INSERT INTO templates
-			(category_id, name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, enabled)
-			VALUES ((SELECT id FROM template_categories WHERE code='os'),$1,$2,$3,FALSE,TRUE,1000,2048,0,22,6901,6063,8888,TRUE)`,
-			"Ubuntu 24 临时环境",
-			"非持久化 Ubuntu 24 桌面环境，适合临时计算任务。",
-			templateImage); err != nil {
+	if count != 0 {
+		return nil
+	}
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	insertTemplate := `INSERT INTO templates
+		(category_id, name, description, image, rootpv, ephemeral, cpu_milli, mem_mi, storage_gi, ssh_port, vnc_port, coder_port, jupyter_port, graphical, coder_enabled, jupyter_enabled, enabled)
+		VALUES ((SELECT id FROM template_categories WHERE code=$1),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`
+
+	osTemplates := []struct {
+		name, description, image string
+		storageGi                int64
+	}{
+		{
+			name: "Ubuntu 24 一体化系统",
+			description: "支持持久化或临时模式的 Ubuntu 24 桌面环境\n" +
+				"1.Xfce4 中文桌面环境，支持 TigerVNC 远程桌面 ,noVNC支持\n" +
+				"2.Firefox 浏览器\n" +
+				"3.支持中文输入法\n" +
+				"4.Python 3.12 UV环境\n" +
+				"5.OpenJDK 21 headless 环境\n" +
+				"6.Nodejs 24.x\n" +
+				"7.C C++ 13 环境\n" +
+				"8.code server环境",
+			image:     "registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.3",
+			storageGi: 1,
+		},
+		{
+			name: "CentOS 9 一体化系统",
+			description: "Centos9 All IN ONE\n" +
+				"XFCE4 桌面环境，支持 TigerVNC 远程桌面 ,noVNC支持\n" +
+				"Firefox 浏览器\n" +
+				"支持中文输入法\n" +
+				"支持 root 登录 ssh\n" +
+				"Python 3.9 UV环境\n" +
+				"JupyterLab 环境\n" +
+				"JupyterNote 环境\n" +
+				"Code-Server(CodeRaft) 环境 环境，部署中文支持、Python插件、C/C++插件、Java插件\n" +
+				"OpenJDK 11\n" +
+				"Nodejs 22.x\n" +
+				"C C++ 11 环境",
+			image:     "registry.cn-hangzhou.aliyuncs.com/jackc/centos-9-allinone:v0.2.1",
+			storageGi: 2,
+		},
+	}
+	for _, t := range osTemplates {
+		if _, err := tx.Exec(ctx, insertTemplate, "os", t.name, t.description, t.image, true, true, 2000, 2048, t.storageGi, 22, 6901, 6063, 8888, true, true, true, true); err != nil {
 			return err
 		}
 	}
-	return nil
+
+	var dbTemplateID int64
+	if err := tx.QueryRow(ctx, insertTemplate+" RETURNING id", "database",
+		"一体化关系型数据库",
+		"多款关系型数据库支持\n-----------------\nMariadb 10.11 数据库\nPostgreSql 16 数据库\n",
+		"registry.cn-hangzhou.aliyuncs.com/jackc/database-aio:v0.0.5",
+		true, true, 2000, 2048, 5, 22, 6901, 6063, 8888, false, true, false, true).Scan(&dbTemplateID); err != nil {
+		return err
+	}
+	dbServices := []struct {
+		name        string
+		port        int32
+		description string
+	}{
+		{"mariadb", 3036, "用户root，初始密码changeme"},
+		{"postgresql", 5432, "用户postgres，初始密码changeme"},
+	}
+	for _, svc := range dbServices {
+		if _, err := tx.Exec(ctx, `INSERT INTO template_services (template_id,name,port,description) VALUES ($1,$2,$3,$4)`,
+			dbTemplateID, svc.name, svc.port, svc.description); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // ---------- users ----------

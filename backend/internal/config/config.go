@@ -17,7 +17,6 @@ type Config struct {
 	SharedStorageClass string
 	AdminUsername      string
 	AdminPassword      string
-	SeedTemplateImage  string
 	PlatformStorageGi  int64
 }
 
@@ -44,7 +43,6 @@ func Load() Config {
 		SharedStorageClass: getenv("SHARED_STORAGE_CLASS", "rook-cephfs"),
 		AdminUsername:      getenv("ADMIN_USERNAME", "admin"),
 		AdminPassword:      getenv("ADMIN_PASSWORD", "Admin@12345"),
-		SeedTemplateImage:  getenv("SEED_TEMPLATE_IMAGE", "registry.cn-hangzhou.aliyuncs.com/jackc/ubuntu-24-allinone:v0.4.1"),
 		PlatformStorageGi:  storageGi,
 	}
 }
