@@ -34,7 +34,7 @@
         <template #default="{ row }">
           <div v-for="p in row.ports || []" :key="portKey(p)" class="port-grid-row small">
             <span><el-tag size="small" :type="portKind(p.kind).type" effect="plain">{{ portKind(p.kind).label }}</el-tag></span>
-            <span class="mono">{{ p.container_port }} → {{ p.node_port || '-' }}</span>
+            <span class="mono">{{ p.container_port }} → {{ p.internal ? '内部转发' : (p.node_port || '-') }}</span>
           </div>
           <div v-if="!(row.ports || []).length" class="small muted">无端口映射</div>
         </template>

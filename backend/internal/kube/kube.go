@@ -435,7 +435,11 @@ func (c *Client) buildPod(e *models.Environment, sshPassword, vncPassword, coder
 	}
 	if e.JupyterEnabled && e.JupyterPort > 0 {
 		services += ",jupyter"
-		envVars = append(envVars, corev1.EnvVar{Name: "JUPYTER_PW", Value: jupyterPassword})
+		// 工作区镜像需将 JUPYTER_BASE_URL 传给 --ServerApp.base_url。
+		envVars = append(envVars,
+			corev1.EnvVar{Name: "JUPYTER_PW", Value: jupyterPassword},
+			corev1.EnvVar{Name: "JUPYTER_BASE_URL", Value: fmt.Sprintf("/api/environments/%d/jupyter/", e.ID)},
+		)
 		ports = append(ports, corev1.ContainerPort{Name: "jupyter", ContainerPort: e.JupyterPort, Protocol: corev1.ProtocolTCP})
 	}
 	seenServices := map[string]bool{}
@@ -613,14 +617,38 @@ func (c *Client) SharedStorageState(ctx context.Context, namespace, pvcName stri
 
 func (c *Client) ensureService(ctx context.Context, e *models.Environment, kind string, targetPort, port int32) (*corev1.Service, error) {
 	svcName := ServiceName(e.PodName, kind)
+	// SSH 仍通过 NodePort 对外提供；noVNC/Coder/Jupyter 由后端内部转发。
+	desiredType := corev1.ServiceTypeClusterIP
+	if kind == ServiceKindSSH {
+		desiredType = corev1.ServiceTypeNodePort
+	}
 	existing, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, svcName, metav1.GetOptions{})
 	if err == nil {
 		if !ownedByEnvironment(existing, e) {
 			return nil, fmt.Errorf("service %s 已存在但不属于环境 %s，请清理后重试", svcName, e.PodName)
 		}
-		return existing, nil
-	}
-	if !apierrors.IsNotFound(err) {
+		if existing.Spec.Type == desiredType {
+			return existing, nil
+		}
+		// 存量环境从 NodePort 切换为 ClusterIP（或反向），重建以释放/分配端口。
+		if err := c.cs.CoreV1().Services(e.Namespace).Delete(ctx, svcName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, getErr := c.cs.CoreV1().Services(e.Namespace).Get(ctx, svcName, metav1.GetOptions{})
+			if apierrors.IsNotFound(getErr) {
+				break
+			}
+			if getErr != nil {
+				return nil, getErr
+			}
+			if time.Now().After(deadline) {
+				return nil, errors.New("等待旧 Service 释放超时")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 	svc := &corev1.Service{
@@ -630,7 +658,7 @@ func (c *Client) ensureService(ctx context.Context, e *models.Environment, kind 
 			Labels:    map[string]string{EnvLabel: e.PodName, PlatformLabel: "true"},
 		},
 		Spec: corev1.ServiceSpec{
-			Type:     corev1.ServiceTypeNodePort,
+			Type:     desiredType,
 			Selector: map[string]string{EnvLabel: e.PodName},
 			Ports: []corev1.ServicePort{{
 				Name:       kind,
@@ -1376,26 +1404,14 @@ func (c *Client) PodState(ctx context.Context, e *models.Environment) (string, s
 // SyncNodeInfo refreshes environment status from the cluster.
 func (c *Client) SyncEnvironment(ctx context.Context, e *models.Environment) (string, string) {
 	status, msg := c.PodState(ctx, e)
-	if e.NodePortSSH == 0 || (e.Graphical && e.NodePortVNC == 0) ||
-		(e.CoderEnabled && e.NodePortCoder == 0) || (e.JupyterEnabled && e.NodePortJupyter == 0) {
-		refresh := func(name string, target *int32) {
-			if svc, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-				for _, p := range svc.Spec.Ports {
-					if p.NodePort > 0 {
-						*target = p.NodePort
-					}
+	// 只有 SSH 仍使用 NodePort；其余系统服务由后端内部转发。
+	if e.NodePortSSH == 0 {
+		if svc, err := c.cs.CoreV1().Services(e.Namespace).Get(ctx, SSHServiceName(e.PodName), metav1.GetOptions{}); err == nil {
+			for _, p := range svc.Spec.Ports {
+				if p.NodePort > 0 {
+					e.NodePortSSH = p.NodePort
 				}
 			}
-		}
-		refresh(SSHServiceName(e.PodName), &e.NodePortSSH)
-		if e.Graphical {
-			refresh(VNCServiceName(e.PodName), &e.NodePortVNC)
-		}
-		if e.CoderEnabled {
-			refresh(CoderServiceName(e.PodName), &e.NodePortCoder)
-		}
-		if e.JupyterEnabled {
-			refresh(JupyterServiceName(e.PodName), &e.NodePortJupyter)
 		}
 	}
 	return status, msg

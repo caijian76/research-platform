@@ -54,7 +54,7 @@
           </div>
           <p class="small muted">在浏览器中打开图形桌面，或复制下方的直连地址</p>
           <div class="conn-actions">
-            <el-button type="primary" :disabled="env.status !== 'running' || !env.node_port_vnc" @click="openVNC">
+            <el-button type="primary" :disabled="env.status !== 'running' || !env.vnc?.url" @click="openProxy('vnc', env.vnc?.url)">
               <el-icon><TopRight /></el-icon>&nbsp;打开 noVNC 桌面
             </el-button>
           </div>
@@ -65,8 +65,7 @@
             </el-button>
           </div>
           <div class="kv">
-            <span class="muted">主机</span><span class="mono">{{ env.vnc?.host || env.ssh?.host }}</span>
-            <span class="muted">端口</span><span class="mono">{{ env.node_port_vnc || '-' }}</span>
+            <span class="muted">方式</span><span class="mono">平台内部转发</span>
             <span class="muted">密码</span>
             <span>
               <span class="mono">{{ showVnc ? env.vnc?.password : '••••••••' }}</span>
@@ -83,7 +82,7 @@
           </div>
           <p class="small muted">在浏览器打开 Coder Server，或复制下方带令牌的直连地址</p>
           <div class="conn-actions">
-            <el-button type="primary" :disabled="env.status !== 'running' || !env.node_port_coder" @click="openService(env.coder?.url)">
+            <el-button type="primary" :disabled="env.status !== 'running' || !env.coder?.url" @click="openProxy('coder', env.coder?.url)">
               <el-icon><TopRight /></el-icon>&nbsp;打开 Coder Server
             </el-button>
           </div>
@@ -94,8 +93,7 @@
             </el-button>
           </div>
           <div class="kv">
-            <span class="muted">主机</span><span class="mono">{{ env.coder?.host || env.ssh?.host }}</span>
-            <span class="muted">端口</span><span class="mono">{{ env.node_port_coder || '-' }}</span>
+            <span class="muted">方式</span><span class="mono">平台内部转发</span>
             <span class="muted">密码</span>
             <span>
               <span class="mono">{{ showCoder ? env.coder?.password : '••••••••' }}</span>
@@ -112,7 +110,7 @@
           </div>
           <p class="small muted">在浏览器打开 Jupyter，或复制下方带 token 的直连地址</p>
           <div class="conn-actions">
-            <el-button type="primary" :disabled="env.status !== 'running' || !env.node_port_jupyter" @click="openService(env.jupyter?.url)">
+            <el-button type="primary" :disabled="env.status !== 'running' || !env.jupyter?.url" @click="openProxy('jupyter', env.jupyter?.url)">
               <el-icon><TopRight /></el-icon>&nbsp;打开 Jupyter
             </el-button>
           </div>
@@ -123,8 +121,7 @@
             </el-button>
           </div>
           <div class="kv">
-            <span class="muted">主机</span><span class="mono">{{ env.jupyter?.host || env.ssh?.host }}</span>
-            <span class="muted">端口</span><span class="mono">{{ env.node_port_jupyter || '-' }}</span>
+            <span class="muted">方式</span><span class="mono">平台内部转发</span>
             <span class="muted">密码</span>
             <span>
               <span class="mono">{{ showJupyter ? env.jupyter?.password : '••••••••' }}</span>
@@ -219,17 +216,19 @@ function closeDialog() {
   emit('update:modelValue', false)
 }
 
-function openVNC() {
-  const url = env.value?.vnc?.url
-  if (!url) return
-  window.open(url, '_blank')
-  closeDialog()
-}
-
-function openService(url) {
-  if (!url) return
-  window.open(/^https?:\/\//.test(url) ? url : `http://${url}`, '_blank', 'noopener')
-  closeDialog()
+async function openProxy(kind, url) {
+  if (!url || !env.value?.id) return
+  // 先同步打开窗口，避免 await 之后被浏览器拦截弹窗。
+  const win = window.open('about:blank', '_blank')
+  try {
+    await api.post(`/environments/${env.value.id}/proxy-session/${kind}`)
+    if (win) win.location.replace(url)
+    else window.open(url, '_blank', 'noopener')
+    closeDialog()
+  } catch (e) {
+    if (win) win.close()
+    ElMessage.warning(e.message || '打开失败')
+  }
 }
 
 function openWebSSH() {

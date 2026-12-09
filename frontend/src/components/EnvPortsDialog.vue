@@ -18,7 +18,7 @@
       </div>
 
       <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
-        title="自定义端口映射把容器内端口通过 NodePort 暴露到集群外部；NodePort 由 Kubernetes 自动分配，无法指定。请在容器内启动对应服务后使用。" />
+        title="自定义端口通过 NodePort 暴露；noVNC / Coder / Jupyter 由平台内部转发，不占用 NodePort。自定义端口请在容器内启动对应服务后使用。" />
 
       <el-table :data="data.items" v-loading="loading" empty-text="还没有端口映射">
         <el-table-column label="类型" width="150">
@@ -34,12 +34,14 @@
         </el-table-column>
         <el-table-column label="NodePort" width="120">
           <template #default="{ row }">
-            <span class="mono">{{ row.node_port || '-' }}</span>
+            <el-tag v-if="row.internal" size="small" type="info">内部转发</el-tag>
+            <span v-else class="mono">{{ row.node_port || '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="访问地址" min-width="200">
           <template #default="{ row }">
-            <div v-if="row.address" class="addr">
+            <span v-if="row.internal" class="small muted">平台内部转发</span>
+            <div v-else-if="row.address" class="addr">
               <span class="mono">{{ row.address }}</span>
               <el-button link type="primary" size="small" title="复制地址" @click="copy(row.address)">
                 <el-icon><CopyDocument /></el-icon>

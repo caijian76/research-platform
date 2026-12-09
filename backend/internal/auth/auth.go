@@ -23,6 +23,14 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+// ProxyClaims authorizes the internal reverse proxy for one environment service.
+type ProxyClaims struct {
+	UserID int64  `json:"uid"`
+	EnvID  int64  `json:"env"`
+	Kind   string `json:"kind"`
+	jwt.RegisteredClaims
+}
+
 type Manager struct {
 	secret   []byte
 	aead     cipher.AEAD
@@ -73,6 +81,38 @@ func (m *Manager) Parse(token string) (*Claims, error) {
 	}
 	if !t.Valid {
 		return nil, errors.New("invalid token")
+	}
+	return claims, nil
+}
+
+func (m *Manager) ProxyToken(userID, envID int64, kind string, ttl time.Duration) (string, error) {
+	now := time.Now()
+	claims := ProxyClaims{
+		UserID: userID,
+		EnvID:  envID,
+		Kind:   kind,
+		RegisteredClaims: jwt.RegisteredClaims{
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+			Issuer:    "research-platform-proxy",
+		},
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
+}
+
+func (m *Manager) ParseProxyToken(token string) (*ProxyClaims, error) {
+	claims := &ProxyClaims{}
+	t, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method")
+		}
+		return m.secret, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !t.Valid || claims.Issuer != "research-platform-proxy" || claims.Kind == "" {
+		return nil, errors.New("invalid proxy token")
 	}
 	return claims, nil
 }

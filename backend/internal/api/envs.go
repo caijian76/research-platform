@@ -43,20 +43,20 @@ func (s *Server) buildPortMappings(ctx context.Context, e *models.Environment, h
 	}
 	if e.Graphical && e.VNCPort > 0 {
 		items = append(items, models.PortMapping{
-			Kind: "vnc", Name: "图形桌面 (noVNC)", ContainerPort: e.VNCPort, NodePort: e.NodePortVNC,
-			Protocol: "TCP", Builtin: true, Address: portAddress(host, e.NodePortVNC),
+			Kind: "vnc", Name: "图形桌面 (noVNC)", ContainerPort: e.VNCPort,
+			Protocol: "TCP", Builtin: true, Internal: true,
 		})
 	}
 	if e.CoderEnabled && e.CoderPort > 0 {
 		items = append(items, models.PortMapping{
-			Kind: "coder", Name: "Coder Server", ContainerPort: e.CoderPort, NodePort: e.NodePortCoder,
-			Protocol: "TCP", Builtin: true, Address: portAddress(host, e.NodePortCoder),
+			Kind: "coder", Name: "Coder Server", ContainerPort: e.CoderPort,
+			Protocol: "TCP", Builtin: true, Internal: true,
 		})
 	}
 	if e.JupyterEnabled && e.JupyterPort > 0 {
 		items = append(items, models.PortMapping{
-			Kind: "jupyter", Name: "Jupyter", ContainerPort: e.JupyterPort, NodePort: e.NodePortJupyter,
-			Protocol: "TCP", Builtin: true, Address: portAddress(host, e.NodePortJupyter),
+			Kind: "jupyter", Name: "Jupyter", ContainerPort: e.JupyterPort,
+			Protocol: "TCP", Builtin: true, Internal: true,
 		})
 	}
 	custom, err := s.db.ListEnvPorts(ctx, e.ID)
@@ -187,6 +187,9 @@ func validServicePassword(pw string) bool {
 func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets bool) models.EnvironmentView {
 	host := s.kube.PublicHost(r.Context())
 	view := models.EnvironmentView{Environment: *e}
+	proxyURL := func(kind, suffix string) string {
+		return fmt.Sprintf("/api/environments/%d/%s/%s", e.ID, kind, suffix)
+	}
 	ssh := &models.SSHConnection{
 		Host: host,
 		Port: e.NodePortSSH,
@@ -197,16 +200,10 @@ func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets 
 	}
 	var vnc *models.VNCConnection
 	if e.Graphical {
-		vnc = &models.VNCConnection{
-			Host: host,
-			Port: e.NodePortVNC,
-		}
-		if e.NodePortVNC > 0 {
-			vnc.URL = fmt.Sprintf("http://%s:%d/vnc.html?resize=remote&autoconnect=true", host, e.NodePortVNC)
-		}
+		vnc = &models.VNCConnection{URL: proxyURL("vnc", "vnc.html?resize=remote&autoconnect=true")}
 	}
-	coder := &models.ServiceConnection{Host: host, Port: e.NodePortCoder}
-	jupyter := &models.ServiceConnection{Host: host, Port: e.NodePortJupyter}
+	coder := &models.ServiceConnection{}
+	jupyter := &models.ServiceConnection{}
 	if includeSecrets {
 		if pw, err := s.auth.Decrypt(e.SSHPasswordEnc); err == nil {
 			ssh.Password = pw
@@ -215,25 +212,19 @@ func (s *Server) envView(r *http.Request, e *models.Environment, includeSecrets 
 			if pw, err := s.auth.Decrypt(e.VNCPasswordEnc); err == nil {
 				pw = effectiveVNCPassword(pw)
 				vnc.Password = pw
-				if e.NodePortVNC > 0 {
-					vnc.URL = fmt.Sprintf("http://%s:%d/vnc.html?password=%s&resize=remote&autoconnect=true", host, e.NodePortVNC, url.QueryEscape(pw))
-				}
+				vnc.URL = proxyURL("vnc", fmt.Sprintf("vnc.html?password=%s&resize=remote&autoconnect=true", url.QueryEscape(pw)))
 			}
 		}
 		if e.CoderEnabled {
 			if pw, err := s.auth.Decrypt(e.CoderPasswordEnc); err == nil {
 				coder.Password = pw
-				if e.NodePortCoder > 0 {
-					coder.URL = fmt.Sprintf("%s:%d/?tkn=%s", host, e.NodePortCoder, pw)
-				}
+				coder.URL = proxyURL("coder", "?tkn="+pw)
 			}
 		}
 		if e.JupyterEnabled {
 			if pw, err := s.auth.Decrypt(e.JupyterPasswordEnc); err == nil {
 				jupyter.Password = pw
-				if e.NodePortJupyter > 0 {
-					jupyter.URL = fmt.Sprintf("%s:%d/lab/?token=%s", host, e.NodePortJupyter, pw)
-				}
+				jupyter.URL = proxyURL("jupyter", "lab/?token="+pw)
 			}
 		}
 	}

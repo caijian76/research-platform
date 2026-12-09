@@ -191,6 +191,7 @@ type PortMapping struct {
 	NodePort      int32  `json:"node_port"`
 	Protocol      string `json:"protocol"`
 	Builtin       bool   `json:"builtin"`
+	Internal      bool   `json:"internal"`
 	Address       string `json:"address"`
 }
 

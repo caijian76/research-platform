@@ -27,7 +27,7 @@
   - 支持启动、停止、重启、删除；RootPV 环境删除重建后数据保留。
   - root 密码 / VNC 密码留空时自动生成（root 14 位、VNC 8 位）；Coder Server / Jupyter 密码留空时自动生成 8 位字母数字。
   - 可选"开启图形化界面"：开启时容器启动 `sshd,vnc,websockify` 并提供 noVNC；关闭时仅启动 `sshd`。
-  - 可按模板能力开启 Coder Server（`codeserver`）与 Jupyter（`jupyter`），分别通过独立 NodePort 访问，并注入 `CODESERVER_PW` / `JUPYTER_PW`。
+  - 可按模板能力开启 Coder Server（`codeserver`）与 Jupyter（`jupyter`），通过平台内部转发访问，并注入 `CODESERVER_PW` / `JUPYTER_PW`；Jupyter 额外注入 `JUPYTER_BASE_URL`。Coder 前端使用相对路径，现有镜像无需额外配置。
 - **共享存储**
   - 除平台管理员外，每个用户都可以在「共享存储」中创建 RWX（`rook-cephfs`）共享存储，容量计入个人与单位存储额度。
   - PVC 命名 `{用户名}-{存储名}`，创建在用户所属单位的命名空间；同一份存储可挂载到该用户的多个环境中。
@@ -35,13 +35,13 @@
 - **连接方式**
   - SSH：显示主机、NodePort、用户名、root 密码及完整 SSH 命令。
   - WebSSH：浏览器内 xterm 终端，**在新标签页以全屏页面打开**。
-  - noVNC：新标签页打开图形桌面，也可在连接对话框内嵌显示。
-  - Coder Server：新标签页打开，URL 携带 `?tkn=<密码>`；Jupyter：新标签页打开，地址为 `主机:端口/lab/?token=<密码>`。
+  - noVNC：通过平台内部转发打开（`/api/environments/{id}/vnc/`），不占用 NodePort。
+  - Coder Server / Jupyter：同样通过平台内部转发打开，URL 分别携带 `?tkn=` / `?token=`；不占用 NodePort。
 - **端口映射**
   - 环境列表「更多 → 端口」打开端口映射窗口，集中显示 SSH、图形桌面、Coder Server、Jupyter 与自定义端口。
   - 可添加自定义端口映射：指定容器内端口与协议（TCP/UDP），由 Kubernetes 自动分配 NodePort（不可手动指定），外部通过 `NodeIP:NodePort` 访问。
-  - SSH、图形桌面、Coder Server、Jupyter 端口为系统端口，不可删除；每个环境最多添加 5 个自定义端口映射（不占用系统端口名额）。
-  - 环境列表「端口映射」列以「类型 / 容器内端口 / NodePort」统一展示系统端口与自定义端口。
+  - SSH、图形桌面、Coder Server、Jupyter 端口为系统端口，不可删除；其中 SSH 使用 NodePort，图形桌面 / Coder / Jupyter 由平台内部转发，不占用 NodePort。每个环境最多添加 5 个自定义端口映射。
+  - 环境列表「端口映射」列以「类型 / 容器内端口 / 访问方式」统一展示系统端口与自定义端口。
 - **命名空间隔离**
   - 平台自身组件运行在 `research-system`。
   - 每个二级单位的环境运行在独立命名空间 `research-unit-<slug>`。
@@ -69,9 +69,9 @@
                          ├─ PVC (RootPV 持久化根文件系统, rook-ceph-block)
                          ├─ PVC (共享存储, ReadWriteMany, rook-cephfs, {用户名}-{存储名})
                          ├─ Service ssh      22 → Pod:22（NodePort 自动分配）
-                         ├─ Service novnc    NodePort → 6080 → Pod:<vnc_port>
-                         ├─ Service coder    NodePort → Pod:<coder_port>（可选）
-                         └─ Service jupyter  NodePort → Pod:<jupyter_port>（可选）
+                         ├─ Service novnc    ClusterIP:6080 → Pod:<vnc_port>（后端内部转发）
+                         ├─ Service coder    ClusterIP → Pod:<coder_port>（可选，后端内部转发）
+                         └─ Service jupyter  ClusterIP → Pod:<jupyter_port>（可选，后端内部转发）
 ```
 
 连接链路：
@@ -80,9 +80,9 @@
 |---|---|
 | SSH | 浏览器/终端 → `NodeIP:<ssh NodePort>` → Pod:22 |
 | WebSSH | 浏览器 WebSocket → `/api/environments/{id}/webssh` → 后端通过集群内 DNS 连接 `svc-<pod>-ssh:22` |
-| noVNC | 浏览器 → `NodeIP:<vnc NodePort>` → Service:6080 → Pod:6901（websockify） |
-| Coder Server | 浏览器 → `NodeIP:<coder NodePort>` → Service → Pod:<coder_port>（默认 6063，URL `?tkn=`） |
-| Jupyter | 浏览器 → `NodeIP:<jupyter NodePort>` → Service → Pod:<jupyter_port>（默认 8888，地址 `/lab/?token=`） |
+| noVNC | 浏览器 → `/api/environments/{id}/vnc/` → 后端代理 → Service:6080 → Pod:6901（websockify） |
+| Coder Server | 浏览器 → `/api/environments/{id}/coder/` → 后端代理 → Service → Pod:<coder_port>（默认 6063） |
+| Jupyter | 浏览器 → `/api/environments/{id}/jupyter/` → 后端代理 → Service → Pod:<jupyter_port>（默认 8888） |
 | 自定义端口 | 客户端 → `NodeIP:<自动分配 NodePort>` → Service → Pod:<容器端口>（TCP/UDP） |
 
 ---
@@ -203,7 +203,7 @@ http://<NodeIP>:30080
 
 本仓库的容器包为 **public**，集群可匿名拉取，无需 `imagePullSecrets`。
 
-镜像标签的用途：`latest` 与 `0.5.2` / `0.5` 这类标签只在发版时产生，适合稳定部署；`sha-<提交>` 不可变，适合精确回溯。`deploy/03-backend.yaml` 当前使用 `0.5.2` 并配 `imagePullPolicy: IfNotPresent`。旧的 `edge` / `main` 标签来自先前"每次 push 都构建"的配置，已停止更新，不要继续引用。
+镜像标签的用途：`latest` 与 `0.6.0` / `0.6` 这类标签只在发版时产生，适合稳定部署；`sha-<提交>` 不可变，适合精确回溯。`deploy/03-backend.yaml` 当前使用 `0.6.0` 并配 `imagePullPolicy: IfNotPresent`。旧的 `edge` / `main` 标签来自先前"每次 push 都构建"的配置，已停止更新，不要继续引用。
 
 > 若把包可见性改为 Private，才需要创建 pull secret：`kubectl -n research-system create secret docker-registry ghcr-pull --docker-server=ghcr.io --docker-username=<GitHub 用户名> --docker-password=<带 read:packages 权限的 PAT>`，并在清单中补 `imagePullSecrets: [{name: ghcr-pull}]`。
 
@@ -342,6 +342,7 @@ kubectl -n research-system rollout restart deployment/research-platform
 | `VNC_GEOMETRY` | 图形分辨率，默认 `1440x900` |
 | `CODESERVER_PW` | Coder Server 密码（仅启用时） |
 | `JUPYTER_PW` | Jupyter 密码 / token（仅启用时） |
+| `JUPYTER_BASE_URL` | Jupyter 反向代理前缀（镜像需传给 `--ServerApp.base_url`；Coder 使用相对路径，无需类似配置） |
 | `SERVICES` | 需要启动的服务，按开关组合：`sshd`、`vnc,websockify`、`codeserver`、`jupyter`，并追加该环境保存的自定义服务名称（统一转为小写），用逗号连接（如 `sshd,vnc,websockify,codeserver,jupyter,myapp`） |
 | `WORKSPACE_NAME` | 主机名（即环境名称，同时是 Pod 名称） |
 
