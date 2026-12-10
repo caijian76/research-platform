@@ -23,7 +23,8 @@ npm run build
 
 echo "==> building backend"
 cd "$ROOT/backend"
-CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o "$DIST/research-platform-server" ./cmd/server
+VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
+CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "$DIST/research-platform-server" ./cmd/server
 
 echo "==> preparing backend image context"
 cp -f "$DIST/research-platform-server" "$CTX/research-platform-server"

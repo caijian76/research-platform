@@ -48,7 +48,7 @@
           </el-menu-item>
         </template>
       </el-menu>
-      <div class="sidebar-footer">v1.0 · K8s</div>
+      <div class="sidebar-footer">{{ appVersion || 'dev' }} · K8s</div>
     </aside>
 
     <div class="main">
@@ -79,8 +79,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import api from '@/api'
 import { useAuth } from '@/stores/auth'
 import { connectEvents, closeEvents } from '@/ws'
 
@@ -88,7 +89,17 @@ const auth = useAuth()
 const route = useRoute()
 const router = useRouter()
 
-onMounted(() => connectEvents())
+const appVersion = ref('')
+
+onMounted(async () => {
+  connectEvents()
+  try {
+    const data = await api.get('/version')
+    appVersion.value = data.version || 'dev'
+  } catch {
+    appVersion.value = 'dev'
+  }
+})
 onBeforeUnmount(() => closeEvents())
 
 const titles = {

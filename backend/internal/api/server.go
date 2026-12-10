@@ -23,16 +23,17 @@ import (
 )
 
 type Server struct {
-	db    *db.DB
-	kube  *kube.Client
-	auth  *auth.Manager
-	cfg   config.Config
-	webFS http.Handler
-	hub   *eventHub
+	db      *db.DB
+	kube    *kube.Client
+	auth    *auth.Manager
+	cfg     config.Config
+	webFS   http.Handler
+	hub     *eventHub
+	version string
 }
 
-func New(database *db.DB, kc *kube.Client, am *auth.Manager, cfg config.Config) *Server {
-	s := &Server{db: database, kube: kc, auth: am, cfg: cfg, hub: newEventHub()}
+func New(database *db.DB, kc *kube.Client, am *auth.Manager, cfg config.Config, version string) *Server {
+	s := &Server{db: database, kube: kc, auth: am, cfg: cfg, hub: newEventHub(), version: version}
 	webDir := os.Getenv("WEB_DIR")
 	if webDir == "" {
 		webDir = "./web"
@@ -44,6 +45,9 @@ func New(database *db.DB, kc *kube.Client, am *auth.Manager, cfg config.Config) 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
+	})
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.Ping(r.Context()); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "database unavailable")

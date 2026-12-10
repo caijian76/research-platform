@@ -30,13 +30,18 @@
           </el-tooltip>
         </template>
       </el-table-column>
-      <el-table-column label="端口映射" min-width="250">
+      <el-table-column label="开启功能" width="160">
         <template #default="{ row }">
-          <div v-for="p in row.ports || []" :key="portKey(p)" class="port-grid-row small">
-            <span><el-tag size="small" :type="portKind(p.kind).type" effect="plain">{{ portKind(p.kind).label }}</el-tag></span>
-            <span class="mono">{{ p.container_port }} → {{ p.internal ? '内部转发' : (p.node_port || '-') }}</span>
+          <el-tag v-for="name in enabledFeatures(row)" :key="name" size="small" effect="plain"
+            style="margin: 2px 4px 2px 0">{{ name }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="端口映射" width="220">
+        <template #default="{ row }">
+          <div v-for="p in nodePortMappings(row)" :key="portKey(p)" class="port-grid-row small">
+            <span class="mono">{{ p.container_port }} → {{ p.node_port }}</span>
           </div>
-          <div v-if="!(row.ports || []).length" class="small muted">无端口映射</div>
+          <div v-if="!nodePortMappings(row).length" class="small muted">无端口映射</div>
         </template>
       </el-table-column>
       <el-table-column label="创建时间" width="170">
@@ -262,12 +267,19 @@ function openSnapshots(row) {
   snapshotDialog.value = true
 }
 
-function portKind(kind) {
-  if (kind === 'ssh') return { label: '命令行', type: 'success' }
-  if (kind === 'vnc') return { label: '图形桌面', type: 'success' }
-  if (kind === 'coder') return { label: 'CodeServer', type: 'success' }
-  if (kind === 'jupyter') return { label: 'Jupyter', type: 'success' }
-  return { label: '自定义', type: 'primary' }
+function enabledFeatures(row) {
+  const names = ['SSH']
+  if (row.graphical) names.push('noVNC')
+  if (row.coder_enabled) names.push('Coder')
+  if (row.jupyter_enabled) names.push('Jupyter')
+  for (const svc of row.services || []) {
+    if (svc.enabled) names.push(svc.name)
+  }
+  return names
+}
+
+function nodePortMappings(row) {
+  return (row.ports || []).filter((p) => p.node_port > 0)
 }
 
 function portKey(p) {
@@ -513,11 +525,8 @@ async function remove(row) {
 
 <style scoped>
 .port-grid-row {
-  display: grid;
-  grid-template-columns: 76px auto;
-  align-items: center;
-  gap: 8px;
   line-height: 22px;
+  white-space: nowrap;
 }
 .more-dropdown { margin-left: 12px; vertical-align: middle; }
 .quota-hint {

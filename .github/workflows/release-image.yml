@@ -134,6 +134,7 @@ jobs:
           # 传给 Containerfile 的模块代理，避免构建机默认值不合适时无从调整
           build-args: |
             GOPROXY=${{ env.GOPROXY }}
+            APP_VERSION=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # 关掉 provenance/sbom，保持 manifest 干净（避免出现 unknown/unknown 平台项）
