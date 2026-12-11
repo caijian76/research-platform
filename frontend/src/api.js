@@ -17,11 +17,13 @@ api.interceptors.response.use(
     if (status === 401) {
       localStorage.removeItem('rp_token')
       localStorage.removeItem('rp_user')
-      if (location.pathname !== '/login') location.href = '/login'
+      if (location.pathname !== '/login') location.href = '/login?expired=1'
     } else if (!err.config?.silent) {
       ElMessage.error(msg)
     }
-    return Promise.reject(new Error(msg))
+    const wrapped = new Error(msg)
+    wrapped.status = status
+    return Promise.reject(wrapped)
   }
 )
 

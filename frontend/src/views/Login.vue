@@ -25,6 +25,9 @@
       <div class="login-card">
         <h2>登录平台</h2>
         <div class="sub">使用平台或二级单位分配的账号登录</div>
+        <el-alert v-if="expired" type="warning" :closable="false" show-icon title="登录状态已失效，请重新登录"
+          style="margin-bottom: 16px" />
+        <el-alert v-if="error" type="error" :closable="false" show-icon :title="error" style="margin-bottom: 16px" />
         <el-form :model="form" @submit.prevent="submit" label-position="top">
           <el-form-item label="用户名">
             <el-input v-model="form.username" size="large" placeholder="请输入用户名" autocomplete="username">
@@ -50,7 +53,7 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuth } from '@/stores/auth'
@@ -59,20 +62,33 @@ const auth = useAuth()
 const router = useRouter()
 const route = useRoute()
 const loading = ref(false)
+const error = ref('')
+const expired = route.query.expired === '1'
 const form = reactive({ username: '', password: '' })
+
+watch(() => [form.username, form.password], () => { error.value = '' })
+
+function loginErrorMessage(e) {
+  const status = e?.status
+  if (!status) return '无法连接服务器，请检查网络后重试'
+  if (status === 401) return '用户名或密码错误，请检查后重试'
+  if (status >= 500) return '服务暂时不可用，请稍后重试'
+  return e.message || '登录失败，请稍后重试'
+}
 
 async function submit() {
   if (!form.username || !form.password) {
-    ElMessage.warning('请输入用户名和密码')
+    error.value = '请输入用户名和密码'
     return
   }
+  error.value = ''
   loading.value = true
   try {
-    await auth.login(form.username.trim(), form.password)
+    await auth.login(form.username.trim(), form.password, { silent: true })
     ElMessage.success('登录成功')
     router.replace(route.query.redirect || '/')
   } catch (e) {
-    // interceptor already shows message
+    error.value = loginErrorMessage(e)
   } finally {
     loading.value = false
   }

@@ -13,8 +13,8 @@ export const useAuth = defineStore('auth', {
     unitAdminUnits: (s) => s.memberships.filter((m) => m.role === 'unit_admin')
   },
   actions: {
-    async login(username, password) {
-      const data = await api.post('/auth/login', { username, password })
+    async login(username, password, config = {}) {
+      const data = await api.post('/auth/login', { username, password }, config)
       this.token = data.token
       this.user = data.user
       localStorage.setItem('rp_token', data.token)
