@@ -18,9 +18,9 @@
       </div>
 
       <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
-        title="自定义端口通过 NodePort 暴露；noVNC / Coder / Jupyter 由平台内部转发，不占用 NodePort。自定义端口请在容器内启动对应服务后使用。" />
+        title="这里只显示通过 NodePort 暴露的端口；noVNC / Coder / Jupyter 由平台内部转发，不在列表中。自定义端口请在容器内启动对应服务后使用。" />
 
-      <el-table :data="data.items" v-loading="loading" empty-text="还没有端口映射">
+      <el-table :data="visibleItems" v-loading="loading" empty-text="还没有 NodePort 端口映射">
         <el-table-column label="类型" width="150">
           <template #default="{ row }">
             <el-tag size="small" :type="kindTag(row.kind).type" effect="plain">{{ kindTag(row.kind).label }}</el-tag>
@@ -92,7 +92,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { onEvent } from '@/ws'
@@ -102,6 +102,7 @@ const props = defineProps({ modelValue: Boolean, envId: Number, env: Object })
 const emit = defineEmits(['update:modelValue', 'changed'])
 
 const data = ref({ items: [], max: 5, host: '', count: 0, can_add: true })
+const visibleItems = computed(() => (data.value.items || []).filter((item) => item.node_port > 0))
 const loading = ref(false)
 const addOpen = ref(false)
 const adding = ref(false)

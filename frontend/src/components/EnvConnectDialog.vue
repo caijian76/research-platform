@@ -1,5 +1,6 @@
 <template>
   <el-dialog :model-value="modelValue" title="连接科研环境" width="720px" destroy-on-close
+    :transition="{ name: 'dialog-fade', css: false }"
     @update:model-value="$emit('update:modelValue', $event)">
     <div v-if="env" v-loading="loading">
       <div class="head">
@@ -218,13 +219,16 @@ function closeDialog() {
 
 async function openProxy(kind, url) {
   if (!url || !env.value?.id) return
-  // 先同步打开窗口，避免 await 之后被浏览器拦截弹窗。
+  const target = new URL(url, window.location.origin).toString()
+  const envId = env.value.id
+  // 点击后先关闭弹窗，再打开新标签页。
+  closeDialog()
+  // 同步打开空白窗口，避免 await 之后被浏览器拦截弹窗。
   const win = window.open('about:blank', '_blank')
   try {
-    await api.post(`/environments/${env.value.id}/proxy-session/${kind}`)
-    if (win) win.location.replace(url)
-    else window.open(url, '_blank', 'noopener')
-    closeDialog()
+    await api.post(`/environments/${envId}/proxy-session/${kind}`)
+    if (win) win.location.replace(target)
+    else window.open(target, '_blank', 'noopener')
   } catch (e) {
     if (win) win.close()
     ElMessage.warning(e.message || '打开失败')
@@ -232,9 +236,10 @@ async function openProxy(kind, url) {
 }
 
 function openWebSSH() {
-  if (!env.value?.id) return
-  window.open(`/webssh/${env.value.id}`, '_blank', 'noopener')
+  const id = env.value?.id
+  if (!id) return
   closeDialog()
+  window.open(`/webssh/${id}`, '_blank', 'noopener')
 }
 
 defineExpose({ reload: load })
