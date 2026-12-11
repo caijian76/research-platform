@@ -261,6 +261,8 @@ func (c *Client) EnsureUnitNamespace(ctx context.Context, name, slug, namespace 
 		PlatformLabel:               "true",
 		UnitLabel:                   slug,
 		"app.kubernetes.io/part-of": "research-platform",
+		// lxcfs admission webhook 按该 label 在 namespace 级别开启 lxcfs 挂载。
+		"lxcfs-admission-webhook": "enabled",
 	}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Labels: labels}}
 	if _, err := c.cs.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
